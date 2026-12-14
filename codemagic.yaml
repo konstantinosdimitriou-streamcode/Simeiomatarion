@@ -106,6 +106,8 @@ workflows:
           codesign -d --entitlements - --xml "$APP_PATH" > /tmp/app-entitlements.plist 2>/dev/null || codesign -d --entitlements :- "$APP_PATH" > /tmp/app-entitlements.plist
           plutil -p /tmp/app-entitlements.plist
           test "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.app-sandbox' /tmp/app-entitlements.plist)" = true
+          # WebKit's processes exit at launch in the sandbox without it (blank preview, stuck PDF export).
+          test "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.network.client' /tmp/app-entitlements.plist)" = true
           test "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.application-identifier' /tmp/app-entitlements.plist)" = "$TEAM_ID.$BUNDLE_ID"
           test "$(plutil -extract CFBundleIdentifier raw "$PLIST")" = "$BUNDLE_ID"
           test "$(plutil -extract CFBundleShortVersionString raw "$PLIST")" = "$(tr -d '[:space:]' < VERSION)"

@@ -1,5 +1,8 @@
 #import "PreviewHTML.h"
 
+#include <limits.h>
+#include <stdlib.h>
+
 static NppCodeHighlightBlock gNppCodeHighlighter;
 
 // A small Markdown renderer for the preview pane. It covers CommonMark's block
@@ -1633,6 +1636,32 @@ NSString *NppPreviewPage(NSString *text, NppPreviewKind kind, BOOL dark) {
 	}
 	BOOL wide = kind == NppPreviewKindCSV || kind == NppPreviewKindTSV || kind == NppPreviewKindJSON || kind == NppPreviewKindYAML || kind == NppPreviewKindTOML || kind == NppPreviewKindXML;
 	return [NSString stringWithFormat:@"<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"color-scheme\" content=\"%@\"><style>%@</style></head><body%@>%@</body></html>", dark ? @"dark" : @"light", NppPreviewStyle(dark), wide ? @" class=\"wide\"" : @"", NppPreviewBody(text, kind)];
+}
+
+// A folder with its links resolved (/tmp -> /private/tmp), or as written when it does not exist.
+static NSString *NppResolvedFolder(NSString *path) {
+	char resolved[PATH_MAX];
+	if (path.length && realpath(path.fileSystemRepresentation, resolved)) {
+		NSString *result = [[NSFileManager defaultManager] stringWithFileSystemRepresentation:resolved length:strlen(resolved)];
+		if (result.length) {
+			return result;
+		}
+	}
+	return path.stringByStandardizingPath;
+}
+
+NSURL *NppPreviewReadAccessURL(NSURL *pageFile, NSURL *base) {
+	NSString *folder = NppResolvedFolder(pageFile.path.stringByDeletingLastPathComponent);
+	if (base.isFileURL && base.path.length) {
+		NSArray<NSString *> *a = folder.pathComponents;
+		NSArray<NSString *> *b = NppResolvedFolder(base.path).pathComponents;
+		NSUInteger n = 0;
+		while (n < a.count && n < b.count && [a[n] isEqualToString:b[n]]) {
+			n++;
+		}
+		folder = n > 0 ? [NSString pathWithComponents:[a subarrayWithRange:NSMakeRange(0, n)]] : @"/";
+	}
+	return [NSURL fileURLWithPath:folder isDirectory:YES];
 }
 
 NSString *NppPreviewAdaptivePage(NSString *text, NppPreviewKind kind) {

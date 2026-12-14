@@ -33,6 +33,11 @@ NSString *NppPreviewPage(NSString *text, NppPreviewKind kind, BOOL dark);
 // (for Quick Look, which renders it outside the app).
 NSString *NppPreviewAdaptivePage(NSString *text, NppPreviewKind kind);
 
+// The narrowest folder WebKit may read for a page written to pageFile whose
+// pictures and links resolve against base (the document's folder, or nil):
+// the deepest folder holding both, or the page's own folder without a base.
+NSURL *NppPreviewReadAccessURL(NSURL *pageFile, NSURL *base);
+
 // Delimited text (CSV or TSV) to an HTML table. A CSV's separator (comma,
 // semicolon or tab) is detected from its first line.
 NSString *NppDelimitedHTML(NSString *text, BOOL tabSeparated);

@@ -391,6 +391,10 @@ static void TestMarkdown(void) {
 	ExpectMarkdown(@"<script>alert(1)</script>", @"&lt;script&gt;", "markdown script escaped");
 	ExpectMarkdown(@"---\ntitle: x\n---\n# H", @"<pre class=\"front-matter\" data-line=\"0\"><code>title: x</code></pre>\n<h1 id=\"h\" data-line=\"3\">", "markdown front matter");
 	Expect(NppPreviewIsMarkdown(@"markdown", @"") && !NppPreviewIsMarkdown(@"python", @"python"), "markdown detection");
+	Expect([NppPreviewReadAccessURL([NSURL fileURLWithPath:@"/simeio-none/Users/a/Library/Containers/x/Data/tmp/p.html"], [NSURL fileURLWithPath:@"/simeio-none/Users/a/Desktop/notes" isDirectory:YES]).path isEqualToString:@"/simeio-none/Users/a"], "preview read access: deepest common folder");
+	Expect([NppPreviewReadAccessURL([NSURL fileURLWithPath:@"/simeio-none/tmp/p.html"], nil).path isEqualToString:@"/simeio-none/tmp"], "preview read access: the page's folder without a base");
+	Expect([NppPreviewReadAccessURL([NSURL fileURLWithPath:@"/simeio-none/d/p.html"], [NSURL fileURLWithPath:@"/simeio-none/d" isDirectory:YES]).path isEqualToString:@"/simeio-none/d"], "preview read access: same folder");
+	Expect(![NppPreviewReadAccessURL([NSURL fileURLWithPath:NSTemporaryDirectory()], [NSURL fileURLWithPath:NSHomeDirectory() isDirectory:YES]).path isEqualToString:@""], "preview read access: real folders resolve");
 	NSString *page = NppPreviewHTML(@"# x", @"markdown", @"markdown", YES);
 	Expect([page containsString:@"color-scheme:dark"], "markdown dark page");
 

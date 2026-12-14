@@ -1711,12 +1711,15 @@ static NSString *const kNppPreviewScript = @""
 @property (nonatomic, assign) BOOL loading;
 @property (nonatomic, copy) NSURL *baseURL;
 @property (nonatomic, copy) NSURL *exportURL;
+@property (nonatomic, assign) BOOL forExport;
 @end
 
 @interface AppDelegate (MarkdownPreview)
 - (void)previewDidFinishLoading;
 - (void)previewMessage:(id)body;
 - (void)exportViewDidFinishLoading:(NSURL *)url;
+- (void)exportViewDidFail:(NSError *)error;
+- (void)previewProcessDidTerminate;
 - (void)setViewMode:(NSInteger)mode;
 - (NSInteger)viewModeForKind:(NppPreviewKind)kind;
 @end
@@ -1794,9 +1797,29 @@ static NSURL *NppURLWithoutFragment(NSURL *url) {
 }
 - (void)webView:(WKWebView *)webView didFailNavigation:(WKNavigation *)navigation withError:(NSError *)error {
 	self.loading = NO;
+	[self exportFailed:error];
 }
 - (void)webView:(WKWebView *)webView didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error {
 	self.loading = NO;
+	[self exportFailed:error];
+}
+// WebKit's content process can exit (in the sandbox it exits at launch when
+// WebKit may not start it). Without this the PDF export waits forever and the
+// preview stays blank.
+- (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView {
+	self.loading = NO;
+	if (self.forExport) {
+		[self exportFailed:nil];
+	} else {
+		[self.owner previewProcessDidTerminate];
+	}
+}
+- (void)exportFailed:(NSError *)error {
+	if (!self.exportURL) {
+		return;
+	}
+	self.exportURL = nil;
+	[self.owner exportViewDidFail:error];
 }
 @end
 
@@ -1890,6 +1913,9 @@ static NSURL *NppURLWithoutFragment(NSURL *url) {
 	NSHashTable<DocumentTab *> *_gitPending;
 	WKWebView *_exportView;
 	NppPreviewNavigator *_exportDelegate;
+	NSURL *_exportTarget;
+	NSUInteger _exportGeneration;
+	NSInteger _previewRestarts;
 	NSTableView *_outlineTable;
 	NSArray<NppSymbol *> *_outlineRows;
 	NSInteger _sidebarPage;
@@ -9511,7 +9537,7 @@ static NSArray<NSDictionary *> *NppCollectFolderMatches(NSString *root, NSString
 		page = head.location != NSNotFound ? [page stringByReplacingCharactersInRange:head withString:[@"<head>" stringByAppendingString:baseTag]] : [baseTag stringByAppendingString:page];
 		NSURL *file = [[NSURL fileURLWithPath:NSTemporaryDirectory() isDirectory:YES] URLByAppendingPathComponent:@"simeiomatarion-preview.html"];
 		if ([page writeToURL:file atomically:YES encoding:NSUTF8StringEncoding error:nil]) {
-			[_preview loadFileURL:file allowingReadAccessToURL:[NSURL fileURLWithPath:@"/" isDirectory:YES]];
+			[_preview loadFileURL:file allowingReadAccessToURL:NppPreviewReadAccessURL(file, base)];
 			return;
 		}
 	}
@@ -9598,9 +9624,58 @@ static BOOL NppSameFolder(NSString *a, NSString *b) {
 	_exportDelegate = [NppPreviewNavigator new];
 	_exportDelegate.owner = self;
 	_exportDelegate.exportURL = url;
+	_exportDelegate.forExport = YES;
 	_exportView.navigationDelegate = _exportDelegate;
+	_exportTarget = url;
+	NSUInteger generation = ++_exportGeneration;
 	[self setStatusText:@"Making the PDF…"];
-	[_exportView loadFileURL:file allowingReadAccessToURL:[NSURL fileURLWithPath:@"/" isDirectory:YES]];
+	[_exportView loadFileURL:file allowingReadAccessToURL:NppPreviewReadAccessURL(file, [self previewBaseURLForDocument:document])];
+	// Never leave the export hanging: a later export would silently do nothing.
+	__weak AppDelegate *weakSelf = self;
+	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(30 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+		AppDelegate *strongSelf = weakSelf;
+		if (strongSelf && strongSelf->_exportView && strongSelf->_exportGeneration == generation) {
+			[strongSelf finishPDFExport:NO url:nil detail:@"The page took too long to load."];
+		}
+	});
+}
+
+- (void)exportViewDidFail:(NSError *)error {
+	// Out of WebKit's callback before an alert runs modally.
+	dispatch_async(dispatch_get_main_queue(), ^{
+		[self finishPDFExport:NO url:nil detail:error.localizedDescription];
+	});
+}
+
+- (void)finishPDFExport:(BOOL)success url:(NSURL *)url detail:(NSString *)detail {
+	_exportView.navigationDelegate = nil;
+	[_exportView stopLoading];
+	_exportView = nil;
+	_exportDelegate = nil;
+	_exportTarget = nil;
+	_exportGeneration++;
+	if (success) {
+		[self setStatusText:[NSString stringWithFormat:@"%@ %@", NppL(@"Exported:"), url.lastPathComponent]];
+		return;
+	}
+	[self setStatusText:@"The PDF could not be made."];
+	NSAlert *alert = [NSAlert new];
+	alert.messageText = NppL(@"The PDF could not be made.");
+	alert.informativeText = detail ?: @"";
+	[alert runModal];
+}
+
+- (void)previewProcessDidTerminate {
+	// The page went with the process: load it whole again (a few times at most,
+	// so a process that cannot start does not loop).
+	_previewShownDocument = nil;
+	_previewShownText = nil;
+	_previewNavigator.loading = NO;
+	if (_previewRestarts++ < 3) {
+		dispatch_async(dispatch_get_main_queue(), ^{
+			[self reloadPreview];
+		});
+	}
 }
 
 - (void)exportViewDidFinishLoading:(NSURL *)url {
@@ -9623,9 +9698,12 @@ static BOOL NppSameFolder(NSString *a, NSString *b) {
 	NSURL *url = (__bridge_transfer NSURL *)contextInfo;
 	// A save-to-file print job can finish on its own thread: touch the UI on the main one.
 	dispatch_async(dispatch_get_main_queue(), ^{
-		self->_exportView = nil;
-		self->_exportDelegate = nil;
-		[self setStatusText:success ? [NSString stringWithFormat:@"%@ %@", NppL(@"Exported:"), url.lastPathComponent] : @"The PDF could not be made."];
+		if (![url isEqual:self->_exportTarget]) {
+			return; // Already given up on (timeout or failure).
+		}
+		NSNumber *size = nil;
+		[url getResourceValue:&size forKey:NSURLFileSizeKey error:nil];
+		[self finishPDFExport:success && size.longLongValue > 0 url:url detail:nil];
 	});
 }
 
