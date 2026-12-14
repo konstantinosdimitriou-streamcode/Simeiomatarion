@@ -8,7 +8,7 @@ workflows:
     max_build_duration: 25
     environment:
       groups:
-        - mac_signing   # MAC_DISTRIBUTION_P12_*, MAC_INSTALLER_P12_*, MAC_APPSTORE_PROFILE_BASE64, APP_STORE_CONNECT_*
+        - mac_signing   # MAC_DISTRIBUTION_P12_*, MAC_INSTALLER_P12_*, MAC_APPSTORE_PROFILE_BASE64, MAC_QL_PROFILE_BASE64, APP_STORE_CONNECT_*
       vars:
         BUNDLE_ID: gr.streamcode.simeiomatarion
         TEAM_ID: 3TT4T4UCVR
@@ -16,6 +16,10 @@ workflows:
         APP_SIGN_IDENTITY: "Apple Distribution: STREAMCODE LP (3TT4T4UCVR)"
         PKG_SIGN_IDENTITY: "3rd Party Mac Developer Installer: STREAMCODE LP (3TT4T4UCVR)"
         APP_PATH: macos/build/appstore/Simeiomatarion.app
+        QL_BUNDLE_ID: gr.streamcode.simeiomatarion.quicklook
+        QL_PATH: macos/build/appstore/Simeiomatarion.app/Contents/PlugIns/SimeiomatarionQuickLook.appex
+        # UPLOAD=1 (set when the build is started) runs the App Store Connect upload step.
+        UPLOAD: "0"
         PKG_PATH: macos/build/appstore/Simeiomatarion.pkg
       xcode: latest
     scripts:
@@ -35,6 +39,11 @@ workflows:
           keychain add-certificates --certificate /tmp/inst.p12 --certificate-password "$MAC_INSTALLER_P12_PASSWORD"
           rm -f /tmp/dist.p12 /tmp/inst.p12
           echo "$MAC_APPSTORE_PROFILE_BASE64" | base64 --decode > /tmp/embedded.provisionprofile
+          # The Quick Look extension has its own App ID and Mac App Store profile.
+          test -n "${MAC_QL_PROFILE_BASE64:-}" || { echo "MAC_QL_PROFILE_BASE64 is not set"; exit 1; }
+          echo "$MAC_QL_PROFILE_BASE64" | base64 --decode > /tmp/ql.provisionprofile
+          security cms -D -i /tmp/ql.provisionprofile > /tmp/ql-profile.plist
+          test "$(/usr/libexec/PlistBuddy -c "Print :Entitlements:com.apple.application-identifier" /tmp/ql-profile.plist)" = "$TEAM_ID.$QL_BUNDLE_ID"
           security cms -D -i /tmp/embedded.provisionprofile > /tmp/profile.plist
           /usr/libexec/PlistBuddy -c "Print :Name" -c "Print :Entitlements:com.apple.application-identifier" /tmp/profile.plist
           security find-identity -v
@@ -56,7 +65,9 @@ workflows:
         script: |
           set -euo pipefail
           PLIST="$APP_PATH/Contents/Info.plist"
+          QL_PLIST="$QL_PATH/Contents/Info.plist"
           cp /tmp/embedded.provisionprofile "$APP_PATH/Contents/embedded.provisionprofile"
+          cp /tmp/ql.provisionprofile "$QL_PATH/Contents/embedded.provisionprofile"
           # The same toolchain keys Xcode writes; App Store Connect reads them for the SDK check.
           XCODE_VERSION=$(xcodebuild -version | awk 'NR==1 {print $2}')
           XCODE_BUILD=$(xcodebuild -version | awk 'NR==2 {print $3}')
@@ -64,23 +75,29 @@ workflows:
           DTXCODE=$(printf '%02d%d%d' "$XC_MAJOR" "${XC_MINOR:-0}" "${XC_PATCH:-0}")
           SDK_VERSION=$(xcrun --sdk macosx --show-sdk-version)
           SDK_BUILD=$(xcrun --sdk macosx --show-sdk-build-version)
-          for key in DTXcode DTXcodeBuild DTSDKName DTSDKBuild DTPlatformName DTPlatformVersion DTPlatformBuild DTCompiler BuildMachineOSBuild CFBundleSupportedPlatforms; do
-            /usr/libexec/PlistBuddy -c "Delete :$key" "$PLIST" 2>/dev/null || true
+          for P in "$PLIST" "$QL_PLIST"; do
+            for key in DTXcode DTXcodeBuild DTSDKName DTSDKBuild DTPlatformName DTPlatformVersion DTPlatformBuild DTCompiler BuildMachineOSBuild CFBundleSupportedPlatforms; do
+              /usr/libexec/PlistBuddy -c "Delete :$key" "$P" 2>/dev/null || true
+            done
+            /usr/libexec/PlistBuddy \
+              -c "Add :DTXcode string $DTXCODE" \
+              -c "Add :DTXcodeBuild string $XCODE_BUILD" \
+              -c "Add :DTSDKName string macosx$SDK_VERSION" \
+              -c "Add :DTSDKBuild string $SDK_BUILD" \
+              -c "Add :DTPlatformName string macosx" \
+              -c "Add :DTPlatformVersion string $SDK_VERSION" \
+              -c "Add :DTPlatformBuild string $SDK_BUILD" \
+              -c "Add :DTCompiler string com.apple.compilers.llvm.clang.1_0" \
+              -c "Add :BuildMachineOSBuild string $(sw_vers -buildVersion)" \
+              -c "Add :CFBundleSupportedPlatforms array" \
+              -c "Add :CFBundleSupportedPlatforms:0 string MacOSX" \
+              "$P"
+            plutil -lint "$P"
           done
-          /usr/libexec/PlistBuddy \
-            -c "Add :DTXcode string $DTXCODE" \
-            -c "Add :DTXcodeBuild string $XCODE_BUILD" \
-            -c "Add :DTSDKName string macosx$SDK_VERSION" \
-            -c "Add :DTSDKBuild string $SDK_BUILD" \
-            -c "Add :DTPlatformName string macosx" \
-            -c "Add :DTPlatformVersion string $SDK_VERSION" \
-            -c "Add :DTPlatformBuild string $SDK_BUILD" \
-            -c "Add :DTCompiler string com.apple.compilers.llvm.clang.1_0" \
-            -c "Add :BuildMachineOSBuild string $(sw_vers -buildVersion)" \
-            -c "Add :CFBundleSupportedPlatforms array" \
-            -c "Add :CFBundleSupportedPlatforms:0 string MacOSX" \
-            "$PLIST"
-          plutil -lint "$PLIST"
+          # Inside out: the extension (with its own profile and entitlements), then the app.
+          codesign --force --options runtime --timestamp \
+            --entitlements macos/build/appstore/QuickLook.entitlements \
+            --sign "$APP_SIGN_IDENTITY" "$QL_PATH"
           codesign --force --options runtime --timestamp \
             --entitlements macos/build/appstore/Simeiomatarion.entitlements \
             --sign "$APP_SIGN_IDENTITY" "$APP_PATH"
@@ -95,6 +112,23 @@ workflows:
           test "$(plutil -extract CFBundleVersion raw "$PLIST")" = "$(tr -d '[:space:]' < BUILD_NUMBER)"
           echo "version $(plutil -extract CFBundleShortVersionString raw "$PLIST") ($(plutil -extract CFBundleVersion raw "$PLIST"))"
           lipo -info "$APP_PATH/Contents/MacOS/Simeiomatarion"
+          # Quick Look extension: Apple Distribution, team and application identifiers, sandbox, versions.
+          codesign --verify --strict --verbose=2 "$QL_PATH"
+          codesign -dvv "$QL_PATH" > /tmp/ql-sign.txt 2>&1
+          grep -E '^(Identifier|Authority|TeamIdentifier|Timestamp|Runtime)' /tmp/ql-sign.txt
+          grep -qx "Authority=$APP_SIGN_IDENTITY" /tmp/ql-sign.txt
+          grep -qx "TeamIdentifier=$TEAM_ID" /tmp/ql-sign.txt
+          grep -qx "Identifier=$QL_BUNDLE_ID" /tmp/ql-sign.txt
+          codesign -d --entitlements - --xml "$QL_PATH" > /tmp/ql-entitlements.plist 2>/dev/null || codesign -d --entitlements :- "$QL_PATH" > /tmp/ql-entitlements.plist
+          plutil -p /tmp/ql-entitlements.plist
+          test "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.app-sandbox' /tmp/ql-entitlements.plist)" = true
+          test "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.application-identifier' /tmp/ql-entitlements.plist)" = "$TEAM_ID.$QL_BUNDLE_ID"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.developer.team-identifier' /tmp/ql-entitlements.plist)" = "$TEAM_ID"
+          test "$(plutil -extract CFBundleIdentifier raw "$QL_PLIST")" = "$QL_BUNDLE_ID"
+          test "$(plutil -extract CFBundleShortVersionString raw "$QL_PLIST")" = "$(tr -d '[:space:]' < VERSION)"
+          test "$(plutil -extract CFBundleVersion raw "$QL_PLIST")" = "$(tr -d '[:space:]' < BUILD_NUMBER)"
+          test -f "$QL_PATH/Contents/embedded.provisionprofile"
+          echo "Quick Look extension signed and sandboxed"
       - name: Package .pkg
         script: |
           set -euo pipefail
@@ -104,6 +138,7 @@ workflows:
       - name: Upload to App Store Connect (no review submission)
         script: |
           set -euo pipefail
+          if [ "${UPLOAD:-0}" != "1" ]; then echo "UPLOAD is not 1: skipping the upload"; exit 0; fi
           app-store-connect publish --path "$PKG_PATH"
     artifacts:
       - macos/build/appstore/Simeiomatarion.pkg
