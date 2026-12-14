@@ -29,6 +29,9 @@
 @property (nonatomic, assign) BOOL suppressMacro;
 @property (nonatomic, assign) BOOL pinned;
 @property (nonatomic, assign) BOOL fileMonitoring;
+// Opened past the large-file threshold: no colouring, wrapping, preview or outline.
+@property (nonatomic, assign) BOOL largeFile;
+@property (nonatomic, assign) NSUInteger gitGeneration;
 - (ScintillaView *)mirrorView;
 - (ScintillaView *)existingMirror;
 - (void)discardMirror;

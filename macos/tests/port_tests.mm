@@ -18,6 +18,9 @@
 #import "ClipboardHistory.h"
 #import "OutlineIndex.h"
 #import "PreviewHTML.h"
+#import "CodeHighlighter.h"
+#import "CommandPalette.h"
+#import "GitGutter.h"
 #import "SnippetStore.h"
 #import "StyleTheme.h"
 #import "UserLanguages.h"
@@ -87,6 +90,9 @@ static void TestCatalog(NSString *path) {
 	Expect([html.lexer isEqualToString:@"hypertext"], "html uses hypertext lexer");
 	LangInfo *python = [catalog languageNamed:@"python"];
 	Expect(python.keywords[@"instre1"].length > 0, "python keywords from langs.model.xml");
+	LangInfo *markdown = [catalog languageForPath:@"/tmp/README.md"];
+	Expect([markdown.lexer isEqualToString:@"markdown"] && [catalog languageForPath:@"/tmp/notes.markdown"] == markdown, "markdown from extension");
+	Expect(CreateLexer("markdown") != nullptr, "lexilla markdown");
 	Expect(CreateLexer("cpp") != nullptr, "lexilla cpp");
 	Expect(CreateLexer("python") != nullptr, "lexilla python");
 	Expect(GetLexerCount() > 50, "lexilla catalogue");
@@ -350,6 +356,84 @@ static void RunPlugin(const char *file, const char *command, const char *input, 
 	dlclose(handle);
 }
 
+static void ExpectMarkdown(NSString *markdown, NSString *expected, const char *message) {
+	NSString *html = NppMarkdownHTML(markdown);
+	bool ok = [html containsString:expected];
+	if (!ok) {
+		fprintf(stderr, "  got: %s\n", html.UTF8String);
+	}
+	Expect(ok, message);
+}
+
+static void TestMarkdown(void) {
+	ExpectMarkdown(@"**b** *i* ***bi*** ~~s~~", @"<strong>b</strong> <em>i</em> <strong><em>bi</em></strong> <del>s</del>", "markdown emphasis");
+	ExpectMarkdown(@"`a **b**` snake_case_name", @"<code>a **b**</code> snake_case_name", "markdown code span and intraword underscore");
+	ExpectMarkdown(@"[x](https://a.b \"T\")", @"<a href=\"https://a.b\" title=\"T\">x</a>", "markdown inline link");
+	ExpectMarkdown(@"[x][r]\n\n[r]: https://ref.example", @"<a href=\"https://ref.example\">x</a>", "markdown reference link");
+	ExpectMarkdown(@"see https://example.com/a.", @"<a href=\"https://example.com/a\">https://example.com/a</a>.", "markdown bare autolink");
+	ExpectMarkdown(@"[![b](i.svg)](https://ci)", @"<a href=\"https://ci\"><img src=\"i.svg\" alt=\"b\"></a>", "markdown image in link");
+	ExpectMarkdown(@"[x](javascript:alert(1))", @"href=\"#\"", "markdown javascript link blocked");
+	ExpectMarkdown(@"Title\n=====", @"<h1 id=\"title\" data-line=\"0\">Title</h1>", "markdown setext heading");
+	ExpectMarkdown(@"# A\n# A", @"id=\"a-1\"", "markdown duplicate heading ids");
+	ExpectMarkdown(@"1. a\n2. b", @"<ol data-line=\"0\">\n<li data-line=\"0\">a</li>\n<li data-line=\"1\">b</li>\n</ol>", "markdown ordered list");
+	ExpectMarkdown(@"3) a", @"<ol start=\"3\"", "markdown ordered list start");
+	ExpectMarkdown(@"- a\n  - b\n- c", @"<li data-line=\"0\">a\n<ul data-line=\"1\">\n<li data-line=\"1\">b</li>\n</ul></li>", "markdown nested list");
+	ExpectMarkdown(@"- a\n\n- b", @"<li data-line=\"0\"><p data-line=\"0\">a</p></li>", "markdown loose list");
+	ExpectMarkdown(@"- [x] done\n- [ ] todo", @"<li class=\"task-list-item\" data-line=\"0\"><input type=\"checkbox\" disabled checked> done</li>", "markdown task list");
+	ExpectMarkdown(@"> q\nlazy", @"<blockquote data-line=\"0\">\n<p data-line=\"0\">q\nlazy</p>\n</blockquote>", "markdown blockquote");
+	ExpectMarkdown(@"> [!NOTE]\n> n", @"markdown-alert-note", "markdown alert");
+	ExpectMarkdown(@"| a | b |\n|:--|--:|\n| 1 \\| x | 2 |", @"<td style=\"text-align:left\">1 | x</td><td style=\"text-align:right\">2</td>", "markdown table");
+	ExpectMarkdown(@"```js\nlet a = '<b>';\n```", @"<pre data-line=\"0\"><code class=\"language-js\">let a = '&lt;b&gt;';", "markdown fenced code");
+	ExpectMarkdown(@"    code", @"<pre data-line=\"0\"><code>code\n</code></pre>", "markdown indented code");
+	ExpectMarkdown(@"***", @"<hr data-line=\"0\">", "markdown rule");
+	ExpectMarkdown(@"a  \nb\\\nc", @"a<br>\nb<br>\nc", "markdown hard breaks");
+	ExpectMarkdown(@"<details>\n<summary>S</summary>\n\n*x*\n\n</details>", @"<details>\n<summary>S</summary>\n<p data-line=\"3\"><em>x</em></p>\n</details>", "markdown html block");
+	ExpectMarkdown(@"<script>alert(1)</script>", @"&lt;script&gt;", "markdown script escaped");
+	ExpectMarkdown(@"---\ntitle: x\n---\n# H", @"<pre class=\"front-matter\" data-line=\"0\"><code>title: x</code></pre>\n<h1 id=\"h\" data-line=\"3\">", "markdown front matter");
+	Expect(NppPreviewIsMarkdown(@"markdown", @"") && !NppPreviewIsMarkdown(@"python", @"python"), "markdown detection");
+	NSString *page = NppPreviewHTML(@"# x", @"markdown", @"markdown", YES);
+	Expect([page containsString:@"color-scheme:dark"], "markdown dark page");
+
+	Expect(NppPreviewKindFor(@"normal", @"null", @"/x/data.csv") == NppPreviewKindCSV, "preview kind csv");
+	Expect(NppPreviewKindFor(@"normal", @"null", @"/x/data.tsv") == NppPreviewKindTSV, "preview kind tsv");
+	Expect(NppPreviewKindFor(@"json", @"json", @"/x/a.json") == NppPreviewKindJSON, "preview kind json");
+	Expect(NppPreviewKindFor(@"xml", @"xml", @"/x/logo.svg") == NppPreviewKindSVG, "preview kind svg");
+	Expect(NppPreviewKindFor(@"html", @"hypertext", @"/x/index.html") == NppPreviewKindHTML, "preview kind html");
+	Expect(NppPreviewKindFor(@"php", @"hypertext", @"/x/index.php") == NppPreviewKindNone && NppPreviewKindFor(@"xml", @"xml", @"/x/a.xml") == NppPreviewKindXML, "no preview for php, a tree for xml");
+	Expect(NppPreviewKindFor(@"yaml", @"yaml", @"/x/ci.yml") == NppPreviewKindYAML && NppPreviewKindFor(@"normal", @"null", @"/x/Cargo.toml") == NppPreviewKindTOML, "yaml and toml kinds");
+	NSString *yaml = NppYAMLHTML(@"# config\nname: demo\nversion: 1.2\nenabled: true\nempty:\nlist:\n  - one\n  - two: 2\n    three: 3\nflow: [a, {b: c}]\ntext: |\n  line 1\n  line 2\nquoted: \"a # not comment\"\n");
+	Expect([yaml containsString:@"data-path=\"name\""] && [yaml containsString:@"<span class=\"jn\">1.2</span>"] && [yaml containsString:@"<span class=\"jb\">true</span>"] && [yaml containsString:@"data-path=\"list[1].three\""] && [yaml containsString:@"data-path=\"flow[1].b\""] && [yaml containsString:@"line 1\\nline 2\\n"] && [yaml containsString:@"a # not comment"] && [yaml containsString:@"data-line=\"8\""], "yaml tree");
+	Expect([NppYAMLHTML(@"a: 1\n   b: 2\n") containsString:@"preview-error"], "yaml indentation error");
+	Expect([NppYAMLHTML(@"a: 1\n---\nb: 2\n") containsString:@"2 documents"], "yaml documents");
+	NSString *toml = NppTOMLHTML(@"title = \"TOML\"\n[owner]\nname = 'Tom'\ndob = 1979-05-27T07:32:00-08:00\n[[products]]\nname = \"Hammer\"\nsku = 738_594_937\n[[products]]\nname = \"Nail\"\ncolor = { r = 1, g = 2 }\nports = [ 8000,\n  8001, # comment\n]\n");
+	Expect([toml containsString:@"data-path=\"owner.dob\""] && [toml containsString:@"data-path=\"products[1].color.g\""] && [toml containsString:@"data-path=\"products[1].ports[1]\""] && [toml containsString:@"738_594_937"], "toml tree");
+	Expect([NppTOMLHTML(@"a = 1\na = 2\n") containsString:@"line 2"], "toml duplicate key error");
+	NSString *xmlTree = NppXMLHTML(@"<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?>\n<root id=\"r\">\n  <item>one</item>\n  <item>two</item>\n  <empty/>\n</root>\n");
+	Expect([xmlTree containsString:@"data-path=\"/root/item[2]\""] && [xmlTree containsString:@"data-path=\"/root/empty\""] && [xmlTree containsString:@"<span class=\"xa\">id</span>"] && [xmlTree containsString:@">two</span>"], "xml tree");
+	Expect([NppXMLHTML(@"<a><b></a>") containsString:@"preview-error"], "xml error");
+
+	NSString *csv = NppDelimitedHTML(@"name,qty,note\napple,1,\"red, sweet\"\n\"two\nlines\",2,\"say \"\"hi\"\"\"\nlast\n", NO);
+	Expect([csv containsString:@"<th title=\"Click to sort\">name</th><th class=\"num\" title=\"Click to sort\">qty</th><th title=\"Click to sort\">note</th>"], "csv header");
+	Expect([csv containsString:@"<tr data-line=\"1\"><td class=\"rn\">1</td><td>apple</td><td class=\"num\" data-n=\"1\">1</td><td>red, sweet</td></tr>"], "csv quoted comma and numbers");
+	Expect([csv containsString:@"<tr class=\"stats\" data-stat=\"sum\"><td class=\"rn\">Sum</td><td></td><td class=\"num\">3</td>"] && [csv containsString:@"table-filter"], "csv totals and filter");
+	NSString *money = NppDelimitedHTML(@"a,b\n\"3,153,000\",\"111,7\"\n\"1,000.5\",12.5%\n", NO);
+	Expect([money containsString:@"data-n=\"3153000\""] && [money containsString:@"data-n=\"111.7\""] && [money containsString:@"data-n=\"1000.5\""] && [money containsString:@"data-n=\"12.5\""], "csv number values");
+	NSString *euro = NppDelimitedHTML(@"a;b\n1.091.000;2,5\n", NO);
+	Expect([euro containsString:@"data-n=\"1091000\""] && [euro containsString:@"data-n=\"2.5\""], "semicolon csv decimal comma");
+	NSString *tree = NppJSONHTML(@"{\n \"a b\": [1, {\"x\": 2}]\n}");
+	Expect([tree containsString:@"data-path=\"[&quot;a b&quot;][1].x\""] && [tree containsString:@"data-line=\"1\""], "json paths and lines");
+	Expect([csv containsString:@"<td>two\nlines</td>"] && [csv containsString:@"say &quot;hi&quot;"], "csv multiline and escaped quotes");
+	Expect([csv containsString:@"<tr data-line=\"4\"><td class=\"rn\">3</td><td>last</td><td></td><td></td></tr>"], "csv short row padded, line after multiline field");
+	Expect([NppDelimitedHTML(@"a;b\n1;2\n", NO) containsString:@"semicolon-separated"], "csv semicolon detected");
+	Expect([NppDelimitedHTML(@"a\tb\n\"x\ty\n", YES) containsString:@"<td>&quot;x</td><td>y</td>"], "tsv keeps quotes literal");
+
+	NSString *json = NppJSONHTML(@"{\"z\":1,\"a\":[true,null],\"s\":\"q\\\"\\u00e9\"}");
+	Expect([json rangeOfString:@"\"z\""].location < [json rangeOfString:@"\"a\""].location, "json keeps key order");
+	Expect([json containsString:@"<span class=\"jb\">true</span>"] && [json containsString:@"<span class=\"jz\">null</span>"] && [json containsString:@"q&quot;\u00e9"], "json values");
+	Expect([NppJSONHTML(@"{\n  \"a\": 1,\n  \"b\": }") containsString:@"line 3, column 9"], "json error position");
+	Expect([NppPreviewBody(@"<svg xmlns='http://www.w3.org/2000/svg'/>", NppPreviewKindSVG) containsString:@"data:image/svg+xml;base64,"], "svg preview");
+}
+
 static void TestFeatures(void) {
 	NSArray<NppSymbol *> *python = NppOutlineSymbols(@"python", @"python", @"def ready():\n    return 1\n\nclass Box:\n    pass\n");
 	Expect(python.count >= 2 && [python[0].name isEqualToString:@"ready"] && python[0].line == 1, "outline python def");
@@ -359,7 +443,8 @@ static void TestFeatures(void) {
 	Expect(markdown.count == 1 && [markdown[0].name isEqualToString:@"Title"], "outline markdown heading");
 
 	NSString *html = NppPreviewHTML(@"# Hello\n\n- one\n", @"markdown", @"markdown", NO);
-	Expect([html containsString:@"<h1>Hello</h1>"] && [html containsString:@"<li>one</li>"], "markdown preview");
+	Expect([html containsString:@"<h1 id=\"hello\" data-line=\"0\">Hello</h1>"] && [html containsString:@"<li data-line=\"2\">one</li>"], "markdown preview");
+	TestMarkdown();
 	NSString *page = NppPreviewHTML(@"<p>Hi</p>", @"html", @"hypertext", NO);
 	Expect([page containsString:@"<p>Hi</p>"] && [page containsString:@"<body>"], "html preview wrap");
 
@@ -392,6 +477,13 @@ static void TestFeatures(void) {
 }
 
 static void TestToolsAndLanguage(void) {
+	NSArray *table = NppFormatMarkdownTable(@[@"|Name|Qty|Note", @"|:-|-:|:-:|", @"|apple|10|a `x|y` b|", @"pear|2"]);
+	NSArray *expected = @[@"| Name  | Qty |   Note    |", @"| :---- | --: | :-------: |", @"| apple |  10 | a `x|y` b |", @"| pear  |   2 |           |"];
+	Expect([table isEqualToArray:expected], "markdown table formatting");
+	Expect(NppFormatMarkdownTable(@[@"a | b", @"not a delimiter"]) == nil, "markdown table needs a delimiter row");
+	NSArray *wide = NppFormatMarkdownTable(@[@"| 名前 | x |", @"|---|---|", @"| ab | y |"]);
+	Expect([wide[2] isEqualToString:@"| ab   | y   |"], "markdown table wide characters");
+
 	Expect([NppFormatByteCount(0, @"auto") isEqualToString:@"0.0 KB"], "zero bytes stay in KB");
 	Expect([NppFormatByteCount(1536, @"auto") isEqualToString:@"1.5 KB"], "size uses KB below one megabyte");
 	Expect([NppFormatByteCount(2ull * 1024ull * 1024ull, @"auto") isEqualToString:@"2.00 MB"], "size uses MB from one megabyte");
@@ -571,6 +663,45 @@ static void TestOfficeFiles(void) {
 	[[NSFileManager defaultManager] removeItemAtPath:xlsx error:nil];
 }
 
+static void TestAdaptivePage(void) {
+	NSString *page = NppPreviewAdaptivePage(@"# Hi", NppPreviewKindMarkdown);
+	Expect([page containsString:@"content=\"light dark\""] && [page containsString:@"media=\"(prefers-color-scheme: dark)\""] && [page containsString:@"#0d1117"] && [page containsString:@"#ffffff"] && [page containsString:@"<h1"], "Quick Look page follows light and dark");
+	NSString *csv = NppPreviewAdaptivePage(@"a,b\n1,2\n", NppPreviewKindCSV);
+	Expect([csv containsString:@"class=\"wide\""] && [csv containsString:@"data-table"] && [csv containsString:@".table-tools{display:none}"], "Quick Look CSV page is a wide table without the filter box");
+}
+
+static void TestGitDiffParse(void) {
+	NSArray *changes = NppGitParseUnifiedDiff(@"diff --git a/x b/x\n@@ -0,0 +1,2 @@\n+a\n+b\n@@ -5 +7 @@\n-x\n+y\n@@ -9,2 +10,0 @@\n-p\n-q\n");
+	NSArray *expected = @[@[@0, @(NppGitChangeAdded)], @[@1, @(NppGitChangeAdded)], @[@6, @(NppGitChangeModified)], @[@10, @(NppGitChangeDeleted)]];
+	Expect([changes isEqualToArray:expected], "git diff hunks to gutter changes");
+}
+
+static void TestPaletteScore(void) {
+	Expect(NppPaletteScore(@"sort", @"Sort Lines Ascending") > NppPaletteScore(@"sort", @"Reverse Sorting"), "palette prefers word starts");
+	Expect(NppPaletteScore(@"sla", @"Sort Lines Ascending") > 0 && NppPaletteScore(@"xyz", @"Sort Lines Ascending") == 0, "palette letters in order");
+	Expect(NppPaletteScore(@"ταξινομηση", @"Ταξινόμηση γραμμών") > 0, "palette ignores accents");
+}
+
+static void TestCodeHighlighter(NSString *path) {
+	LangCatalog *catalog = [LangCatalog catalogWithXML:path];
+	NppCodeHighlighter *highlighter = [[NppCodeHighlighter alloc] initWithCatalog:catalog];
+	Expect([[highlighter languageForTag:@"py"] isEqualToString:@"python"], "fence tag py is python");
+	Expect([[highlighter languageForTag:@"C++"] isEqualToString:@"cpp"], "fence tag c++ is cpp");
+	Expect([highlighter languageForTag:@"bash"] != nil, "fence tag bash is known");
+	Expect([highlighter languageForTag:@"text"] == nil && [highlighter languageForTag:@"no-such-lang"] == nil, "plain and unknown fence tags");
+	NSString *html = [highlighter htmlForCode:@"if a < b:\n    x = \"é\"\n" tag:@"python"];
+	Expect(html != nil && [html containsString:@"&lt;"] && [html containsString:@"é"] && ![html containsString:@"<b"], "highlighted code is escaped");
+	NSString *plain = [[html stringByReplacingOccurrencesOfString:@"<[^>]+>" withString:@"" options:NSRegularExpressionSearch range:NSMakeRange(0, html.length)] stringByReplacingOccurrencesOfString:@"&lt;" withString:@"<"];
+	Expect([plain isEqualToString:@"if a < b:\n    x = \"é\"\n"], "highlighted code keeps its text");
+
+	NppSetCodeHighlighter(^NSString *(NSString *code, NSString *tag) {
+		return [tag isEqualToString:@"py"] ? [NSString stringWithFormat:@"<span class=\"hl\">%lu</span>", (unsigned long)code.length] : nil;
+	});
+	NSString *md = NppMarkdownHTML(@"```py\nabc\n```\n\n```\n<x>\n```\n");
+	Expect([md containsString:@"<span class=\"hl\">4</span>"] && [md containsString:@"&lt;x&gt;"], "markdown fences use the highlighter");
+	NppSetCodeHighlighter(nil);
+}
+
 int main(int argc, const char *argv[]) {
 	@autoreleasepool {
 		NSApplication *application = [NSApplication sharedApplication];
@@ -591,9 +722,13 @@ int main(int argc, const char *argv[]) {
 		TestFeatures();
 		TestToolsAndLanguage();
 		TestPlugins();
+		TestPaletteScore();
+		TestGitDiffParse();
+		TestAdaptivePage();
 		if (argc > 1) {
 			TestLanguages(@(argv[1]));
 			TestJSONStyle(@(argv[1]));
+			TestCodeHighlighter(@(argv[1]));
 		}
 	}
 	printf("%s (%d failed)\n", g_failed ? "FAILED" : "PASSED", g_failed);

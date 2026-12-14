@@ -64,7 +64,7 @@ SCI_SRC := $(wildcard $(UP)/scintilla/src/*.cxx)
 COCOA_SRC := $(UP)/scintilla/cocoa/PlatCocoa.mm $(UP)/scintilla/cocoa/ScintillaCocoa.mm $(UP)/scintilla/cocoa/ScintillaView.mm $(UP)/scintilla/cocoa/InfoBar.mm
 BOOST_SRC := $(UP)/boostregex/BoostRegExSearch.cxx $(UP)/boostregex/UTF8DocumentIterator.cxx
 LEX_SRC := $(wildcard $(UP)/lexilla/src/*.cxx) $(wildcard $(UP)/lexilla/lexlib/*.cxx) $(wildcard $(UP)/lexilla/lexers/*.cxx)
-APP_MM := src/main.mm src/AppDelegate.mm src/DocumentTab.mm src/Search.mm src/LangCatalog.mm src/EditorSettings.mm src/MacroStore.mm src/EditorActions.mm src/StyleTheme.mm src/OutlineIndex.mm src/SnippetStore.mm src/PreviewHTML.mm src/UserLanguages.mm src/ClipboardHistory.mm src/MinimapView.mm src/Localization.mm src/TextTools.mm src/OfficeOpen.mm src/SandboxAccess.mm
+APP_MM := src/main.mm src/AppDelegate.mm src/DocumentTab.mm src/Search.mm src/LangCatalog.mm src/EditorSettings.mm src/MacroStore.mm src/EditorActions.mm src/StyleTheme.mm src/OutlineIndex.mm src/SnippetStore.mm src/PreviewHTML.mm src/StructuredPreview.mm src/CodeHighlighter.mm src/CommandPalette.mm src/GitGutter.mm src/UserLanguages.mm src/ClipboardHistory.mm src/MinimapView.mm src/Localization.mm src/TextTools.mm src/OfficeOpen.mm src/SandboxAccess.mm
 APP_CC := src/Encoding.cc
 
 SCI_OBJ := $(patsubst $(UP)/scintilla/src/%.cxx,$(B)/obj/sci/%.o,$(SCI_SRC))
@@ -75,18 +75,25 @@ LEX_OBJ := $(patsubst $(UP)/lexilla/src/%.cxx,$(B)/obj/lex/src/%.o,$(filter $(UP
 	$(patsubst $(UP)/lexilla/lexers/%.cxx,$(B)/obj/lex/lexers/%.o,$(filter $(UP)/lexilla/lexers/%,$(LEX_SRC)))
 APP_OBJ := $(patsubst src/%.mm,$(B)/obj/app/%.o,$(APP_MM)) $(patsubst src/%.cc,$(B)/obj/app/%.o,$(APP_CC))
 ENGINE_OBJ := $(SCI_OBJ) $(COCOA_OBJ) $(BOOST_OBJ) $(LEX_OBJ)
-TEST_OBJ := $(B)/obj/app/port_tests.o $(B)/obj/app/Encoding.o $(B)/obj/app/LangCatalog.o $(B)/obj/app/Search.o $(B)/obj/app/EditorActions.o $(B)/obj/app/EditorSettings.o $(B)/obj/app/StyleTheme.o $(B)/obj/app/DocumentTab.o $(B)/obj/app/OutlineIndex.o $(B)/obj/app/SnippetStore.o $(B)/obj/app/PreviewHTML.o $(B)/obj/app/UserLanguages.o $(B)/obj/app/ClipboardHistory.o $(B)/obj/app/Localization.o $(B)/obj/app/TextTools.o $(B)/obj/app/OfficeOpen.o
+TEST_OBJ := $(B)/obj/app/port_tests.o $(B)/obj/app/Encoding.o $(B)/obj/app/LangCatalog.o $(B)/obj/app/Search.o $(B)/obj/app/EditorActions.o $(B)/obj/app/EditorSettings.o $(B)/obj/app/StyleTheme.o $(B)/obj/app/DocumentTab.o $(B)/obj/app/OutlineIndex.o $(B)/obj/app/SnippetStore.o $(B)/obj/app/PreviewHTML.o $(B)/obj/app/StructuredPreview.o $(B)/obj/app/CodeHighlighter.o $(B)/obj/app/CommandPalette.o $(B)/obj/app/GitGutter.o $(B)/obj/app/SandboxAccess.o $(B)/obj/app/UserLanguages.o $(B)/obj/app/ClipboardHistory.o $(B)/obj/app/Localization.o $(B)/obj/app/TextTools.o $(B)/obj/app/OfficeOpen.o
 
-.PHONY: all clean test resources plugin version sign appstore developer $(APP)/Contents/Info.plist
+# Quick Look extension (Space in Finder): its own small executable with the preview renderer.
+QL := $(APP)/Contents/PlugIns/SimeiomatarionQuickLook.appex
+QL_SRC := quicklook/QuickLookPreview.mm src/PreviewHTML.mm src/StructuredPreview.mm
+QL_OBJ := $(patsubst %.mm,$(B)/obj/ql/%.o,$(notdir $(QL_SRC))) $(B)/obj/ql/Encoding.o
+QL_ENTITLEMENTS := $(B)/QuickLook.entitlements
+
+.PHONY: all clean test resources plugin quicklook version sign appstore developer $(APP)/Contents/Info.plist $(QL)/Contents/Info.plist $(QL_ENTITLEMENTS)
 
 version:
 	@echo "$(VERSION) ($(BUILD_NUMBER))"
 
-all: $(APP)/Contents/MacOS/Simeiomatarion $(APP)/Contents/Info.plist $(APP)/Contents/PkgInfo resources plugin $(B)/port_tests sign
+all: $(APP)/Contents/MacOS/Simeiomatarion $(APP)/Contents/Info.plist $(APP)/Contents/PkgInfo resources plugin quicklook $(B)/port_tests sign
 
 # Plugins first, then the app with the flavour's entitlements, all with the hardened runtime.
-sign: $(APP)/Contents/MacOS/Simeiomatarion $(APP)/Contents/Info.plist $(APP)/Contents/PkgInfo resources plugin $(SIGN_ENTITLEMENTS)
+sign: $(APP)/Contents/MacOS/Simeiomatarion $(APP)/Contents/Info.plist $(APP)/Contents/PkgInfo resources plugin quicklook $(SIGN_ENTITLEMENTS) $(QL_ENTITLEMENTS)
 	for dylib in $(APP)/Contents/PlugIns/*.dylib; do $(SIGN) "$$dylib" || exit 1; done
+	$(SIGN) --entitlements $(QL_ENTITLEMENTS) $(QL)
 	$(SIGN) --entitlements $(SIGN_ENTITLEMENTS) $(APP)
 	codesign --verify --strict --deep $(APP)
 
@@ -191,6 +198,39 @@ plugin: $(APP)/Contents/Info.plist
 	$(CC) $(SYS) -dynamiclib -Isrc plugins/mimetools/MimeTools.c -o $(APP)/Contents/PlugIns/MimeTools.dylib
 	$(CC) $(SYS) -dynamiclib -Isrc plugins/converter/Converter.c -o $(APP)/Contents/PlugIns/Converter.dylib
 	$(CC) $(SYS) -fobjc-arc -dynamiclib -Isrc plugins/json/JsonTools.m -framework Foundation -o $(APP)/Contents/PlugIns/JsonTools.dylib
+
+quicklook: $(QL)/Contents/MacOS/SimeiomatarionQuickLook $(QL)/Contents/Info.plist
+
+$(B)/obj/ql/%.o: quicklook/%.mm
+	@mkdir -p $(dir $@)
+	$(CXX) $(OBJCXX) -fapplication-extension -Isrc -c $< -o $@
+
+$(B)/obj/ql/%.o: src/%.mm
+	@mkdir -p $(dir $@)
+	$(CXX) $(OBJCXX) -fapplication-extension -Isrc -c $< -o $@
+
+$(B)/obj/ql/Encoding.o: src/Encoding.cc
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) -fapplication-extension -Wall -Wextra -Wno-unused-parameter -Isrc -c $< -o $@
+
+$(QL)/Contents/MacOS/SimeiomatarionQuickLook: $(QL_OBJ)
+	@mkdir -p $(dir $@)
+	$(CXX) $(SYS) -fobjc-arc -fapplication-extension -e _NSExtensionMain $^ -framework Foundation -framework AppKit -framework Quartz -framework UniformTypeIdentifiers -liconv -o $@
+
+$(QL)/Contents/Info.plist: quicklook/Info.plist ../VERSION ../BUILD_NUMBER
+	@mkdir -p $(QL)/Contents
+	sed -e 's/@VERSION@/$(VERSION)/g' -e 's/@BUILD_NUMBER@/$(BUILD_NUMBER)/g' $< > $@
+	plutil -lint $@
+
+# With TEAM_ID (App Store), the extension carries its own application identifier.
+$(QL_ENTITLEMENTS): quicklook/QuickLook.entitlements
+	@mkdir -p $(B)
+	cp $< $@
+	if [ -n "$(TEAM_ID)" ]; then \
+		plutil -insert com.apple.application-identifier -string "$(TEAM_ID).$(BUNDLE_ID).quicklook" $@ && \
+		plutil -insert com.apple.developer.team-identifier -string "$(TEAM_ID)" $@; \
+	fi
+	plutil -lint $@
 
 test: all
 	./$(B)/port_tests $(UP)/PowerEditor/src/langs.model.xml

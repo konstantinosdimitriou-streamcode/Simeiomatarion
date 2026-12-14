@@ -8,6 +8,35 @@ The app version lives in [`VERSION`](VERSION) and the build number in [`BUILD_NU
 
 ## [Unreleased]
 
+### Added
+
+- View modes for Markdown, CSV, TSV, HTML, SVG and JSON files: Editor Only, Editor and Preview, or Preview Only, chosen from a switch at the right of the status bar or the View menu (Preview ⌥⌘P toggles the side preview, Preview Only ⌥⌘⇧P). Each format remembers its own choice: Markdown, TSV and SVG open beside a preview, CSV opens in its editable table, HTML and JSON open in the editor.
+- The Markdown renderer covers headings, emphasis, strikethrough, nested and ordered lists, task lists, block quotes, GitHub alerts, tables, fenced and indented code, images, reference links, autolinks, front matter and raw HTML (scripts never run).
+- CSV and TSV previews show a table with row numbers, a sticky header and right-aligned numbers (comma, semicolon or tab detected); JSON shows a collapsible tree in the file's key order, or the line and column of a syntax error; SVG shows the picture; HTML pages load their stylesheets and pictures from next to the file.
+- The preview follows the editor's scroll position (Markdown, CSV, TSV), keeps its place while typing, opens web links in the browser and linked files in a new tab, and follows the light/dark theme.
+- Markdown is a built-in language (`.md`, `.markdown`, …) with syntax colours in the editor.
+- YAML, TOML and XML previews show a collapsible tree, or the line of a syntax error.
+- Fenced code blocks in the Markdown preview are coloured with the editor's own lexers, in light and dark.
+- Double-clicking a block, table row or tree node in the preview moves the editor to its source line; double-clicking a JSON, YAML, TOML or XML key copies its path.
+- CSV and TSV tables sort by a click on a column header, filter rows as you type, and show Sum and Average rows for numeric columns.
+- File > Export Preview as PDF… and Export Preview as HTML….
+- Pasting a picture into a saved Markdown document saves it as a PNG in an `images` folder beside the document and inserts the link.
+- Edit > Format Markdown Table lines up the table around the cursor and keeps column alignment.
+- View > Command Palette… (⌘⇧A) finds and runs any menu command by name.
+- Lines changed since the last git commit are marked in the gutter (green added, blue changed, red removed), updated as you type. View > Show Git Changes turns it off. Not in the App Store version.
+- Each save over a file keeps the old contents as a version; File > Browse Versions… opens an earlier version in a new tab or compares it with the file.
+- Files of 32 MB or more open without colouring, wrapping, preview, outline or change history, so they stay fast.
+- The window remembers its frame for each arrangement of displays, and moves back there when a display is connected again.
+- File > Share… shares the saved file or the text. System services work on the editor's selection, and Services > New Simeiomatarion Document with Selection opens text from any app.
+- A Quick Look extension previews Markdown, CSV, TSV, JSON, YAML and TOML files in Finder (Space) the way the preview pane does, following the light/dark appearance.
+
+### Fixed
+
+- After minimizing, clicking the Dock icon no longer moves the window to another display.
+- First launch without a saved session no longer stops part-way through start-up.
+- When an open file is deleted on disk and the document has unsaved changes, the prompt offers Save As… so the changes are not lost.
+- Recovery of unsaved buffers no longer stops when its saved data is damaged.
+
 ## [1.0.0] - 2026-10-28
 
 First versioned release of Simeiomatarion, a native arm64 text and code editor for macOS.

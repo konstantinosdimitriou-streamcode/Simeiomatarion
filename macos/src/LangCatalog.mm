@@ -104,6 +104,22 @@ static NSString *LexerForLanguage(NSString *name) {
 			}
 		}
 	}
+	// Upstream ships Markdown only as a user-defined language; Lexilla's
+	// markdown lexer is built in, so provide it as a regular language.
+	if (!byName[@"markdown"]) {
+		LangInfo *markdown = [LangInfo new];
+		markdown.name = @"markdown";
+		markdown.lexer = @"markdown";
+		markdown.extensions = @[@"md", @"markdown", @"mdown", @"mkd", @"mkdn", @"mdwn", @"mdx"];
+		markdown.keywords = @{};
+		[languages addObject:markdown];
+		byName[markdown.name] = markdown;
+		for (NSString *extension in markdown.extensions) {
+			if (!byExtension[extension]) {
+				byExtension[extension] = markdown;
+			}
+		}
+	}
 	catalog->_languages = languages;
 	catalog->_byName = byName;
 	catalog->_byExtension = byExtension;

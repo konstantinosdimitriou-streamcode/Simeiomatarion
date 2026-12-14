@@ -14,10 +14,14 @@
 @property (nonatomic, assign) BOOL syncScroll;
 @property (nonatomic, assign) BOOL confirmClose;
 @property (nonatomic, assign) BOOL showMinimap;
+// How each previewable format is shown, by format name ("markdown", "csv", …):
+// @"editor", @"split" (editor and preview) or @"preview".
+@property (nonatomic, copy) NSDictionary<NSString *, NSString *> *viewModes;
 @property (nonatomic, assign) BOOL autoClose;
 @property (nonatomic, assign) BOOL smartIndent;
 @property (nonatomic, assign) BOOL highlightMatches;
 @property (nonatomic, assign) BOOL showChanges;
+@property (nonatomic, assign) BOOL gitChanges;
 @property (nonatomic, assign) BOOL backupBeforeSave;
 @property (nonatomic, assign) BOOL spellCheck;
 @property (nonatomic, assign) BOOL showFileSize;

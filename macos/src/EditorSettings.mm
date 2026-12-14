@@ -19,6 +19,7 @@
 		@"closeAll": @"cmd+shift+w",
 		@"print": @"cmd+p",
 		@"quickOpen": @"cmd+shift+o",
+		@"commandPalette": @"cmd+shift+a",
 		@"openFolder": @"cmd+alt+o",
 		@"reveal": @"cmd+alt+r",
 		@"undo": @"cmd+z",
@@ -61,6 +62,7 @@
 		@"outline": @"cmd+alt+l",
 		@"clipboardHistory": @"cmd+shift+v",
 		@"preview": @"cmd+alt+p",
+		@"previewOnly": @"cmd+alt+shift+p",
 		@"addNext": @"ctrl+d",
 		@"pin": @"cmd+alt+t",
 		@"minimap": @"cmd+alt+m",
@@ -81,10 +83,12 @@
 	settings.syncScroll = NO;
 	settings.confirmClose = YES;
 	settings.showMinimap = YES;
+	settings.viewModes = @{};
 	settings.autoClose = YES;
 	settings.smartIndent = YES;
 	settings.highlightMatches = YES;
 	settings.showChanges = YES;
+	settings.gitChanges = YES;
 	settings.backupBeforeSave = YES;
 	settings.spellCheck = YES;
 	settings.showFileSize = YES;
@@ -121,10 +125,20 @@
 	if (json[@"syncScroll"]) settings.syncScroll = [json[@"syncScroll"] boolValue];
 	if (json[@"confirmClose"] != nil) settings.confirmClose = [json[@"confirmClose"] boolValue];
 	if (json[@"showMinimap"] != nil) settings.showMinimap = [json[@"showMinimap"] boolValue];
+	if ([json[@"viewModes"] isKindOfClass:[NSDictionary class]]) {
+		NSMutableDictionary<NSString *, NSString *> *modes = [NSMutableDictionary dictionary];
+		[(NSDictionary *)json[@"viewModes"] enumerateKeysAndObjectsUsingBlock:^(id key, id value, BOOL *stop) {
+			if ([key isKindOfClass:[NSString class]] && [@[@"editor", @"split", @"preview"] containsObject:value]) {
+				modes[key] = value;
+			}
+		}];
+		settings.viewModes = modes;
+	}
 	if (json[@"autoClose"] != nil) settings.autoClose = [json[@"autoClose"] boolValue];
 	if (json[@"smartIndent"] != nil) settings.smartIndent = [json[@"smartIndent"] boolValue];
 	if (json[@"highlightMatches"] != nil) settings.highlightMatches = [json[@"highlightMatches"] boolValue];
 	if (json[@"showChanges"] != nil) settings.showChanges = [json[@"showChanges"] boolValue];
+	if (json[@"gitChanges"] != nil) settings.gitChanges = [json[@"gitChanges"] boolValue];
 	if (json[@"backupBeforeSave"] != nil) settings.backupBeforeSave = [json[@"backupBeforeSave"] boolValue];
 	if (json[@"spellCheck"] != nil) settings.spellCheck = [json[@"spellCheck"] boolValue];
 	if (json[@"showFileSize"] != nil) settings.showFileSize = [json[@"showFileSize"] boolValue];
@@ -163,10 +177,12 @@
 		@"syncScroll": @(self.syncScroll),
 		@"confirmClose": @(self.confirmClose),
 		@"showMinimap": @(self.showMinimap),
+		@"viewModes": self.viewModes ?: @{},
 		@"autoClose": @(self.autoClose),
 		@"smartIndent": @(self.smartIndent),
 		@"highlightMatches": @(self.highlightMatches),
 		@"showChanges": @(self.showChanges),
+		@"gitChanges": @(self.gitChanges),
 		@"backupBeforeSave": @(self.backupBeforeSave),
 		@"spellCheck": @(self.spellCheck),
 		@"showFileSize": @(self.showFileSize),

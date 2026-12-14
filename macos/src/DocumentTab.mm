@@ -124,17 +124,24 @@ static int KeywordIndex(NSString *name) {
 	[editor setFontName:settings.fontName ?: @"Menlo" size:settings.fontSize bold:NO italic:NO];
 	[editor message:SCI_SETTABWIDTH wParam:static_cast<uptr_t>(MAX(1, settings.tabWidth)) lParam:0];
 	[editor message:SCI_SETUSETABS wParam:settings.useTabs ? 1 : 0 lParam:0];
-	[editor message:SCI_SETWRAPMODE wParam:settings.wrap ? 1 : 0 lParam:0];
+	[editor message:SCI_SETWRAPMODE wParam:settings.wrap && !self.largeFile ? 1 : 0 lParam:0];
 	[editor message:SCI_SETMARGINWIDTHN wParam:0 lParam:settings.lineNumbers ? 46 : 0];
 	[editor message:SCI_SETMARGINTYPEN wParam:0 lParam:SC_MARGIN_NUMBER];
 	[editor message:SCI_SETMARGINTYPEN wParam:1 lParam:SC_MARGIN_SYMBOL];
 	[editor message:SCI_SETMARGINWIDTHN wParam:1 lParam:16];
-	[editor message:SCI_SETMARGINMASKN wParam:1 lParam:(1 << 20)];
+	[editor message:SCI_SETMARGINMASKN wParam:1 lParam:(1 << 20) | (1 << 21) | (1 << 22) | (1 << 23)];
 	[editor message:SCI_MARKERDEFINE wParam:20 lParam:SC_MARK_BOOKMARK];
+	// Git changes: added, modified, removed-above.
+	const int gitColours[3] = {0x4EA42D, 0xDA6909, 0x2E22CF};
+	for (int marker = 21; marker <= 23; marker++) {
+		[editor message:SCI_MARKERDEFINE wParam:(uptr_t)marker lParam:marker == 23 ? SC_MARK_SHORTARROW : SC_MARK_LEFTRECT];
+		[editor message:SCI_MARKERSETFORE wParam:(uptr_t)marker lParam:gitColours[marker - 21]];
+		[editor message:SCI_MARKERSETBACK wParam:(uptr_t)marker lParam:gitColours[marker - 21]];
+	}
 	[editor message:SCI_SETMARGINWIDTHN wParam:2 lParam:16];
 	[editor message:SCI_SETVIEWWS wParam:settings.showWhitespace ? SCWS_VISIBLEALWAYS : SCWS_INVISIBLE lParam:0];
 	[editor message:SCI_SETEOLMODE wParam:static_cast<uptr_t>(self.eolMode) lParam:0];
-	[editor message:SCI_SETCHANGEHISTORY wParam:settings.showChanges ? SC_CHANGE_HISTORY_MARKERS : SC_CHANGE_HISTORY_DISABLED lParam:0];
+	[editor message:SCI_SETCHANGEHISTORY wParam:settings.showChanges && !self.largeFile ? SC_CHANGE_HISTORY_MARKERS : SC_CHANGE_HISTORY_DISABLED lParam:0];
 	[editor message:SCI_SETMARGINTYPEN wParam:3 lParam:SC_MARGIN_SYMBOL];
 	[editor message:SCI_SETMARGINMASKN wParam:3 lParam:SC_MASK_HISTORY];
 	[editor message:SCI_SETMARGINWIDTHN wParam:3 lParam:settings.showChanges ? 8 : 0];
