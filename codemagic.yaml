@@ -134,8 +134,14 @@ workflows:
       - name: Package .pkg
         script: |
           set -euo pipefail
-          productbuild --component "$APP_PATH" /Applications --sign "$PKG_SIGN_IDENTITY" "$PKG_PATH"
+          # productbuild may not use the keychain's installer key (errSecInteractionNotAllowed);
+          # productsign may: build unsigned, then sign.
+          UNSIGNED_PKG="$(dirname "$PKG_PATH")/unsigned.pkg"
+          productbuild --component "$APP_PATH" /Applications "$UNSIGNED_PKG"
+          productsign --sign "$PKG_SIGN_IDENTITY" "$UNSIGNED_PKG" "$PKG_PATH"
+          rm -f "$UNSIGNED_PKG"
           pkgutil --check-signature "$PKG_PATH"
+          pkgutil --check-signature "$PKG_PATH" | grep -q "3rd Party Mac Developer Installer: .*($TEAM_ID)"
           ls -l "$PKG_PATH"
       - name: Upload to App Store Connect (no review submission)
         script: |
