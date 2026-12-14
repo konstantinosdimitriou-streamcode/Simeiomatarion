@@ -223,12 +223,13 @@ $(QL)/Contents/Info.plist: quicklook/Info.plist ../VERSION ../BUILD_NUMBER
 	plutil -lint $@
 
 # With TEAM_ID (App Store), the extension carries its own application identifier.
+# PlistBuddy, not plutil: plutil reads the dots in these keys as a key path.
 $(QL_ENTITLEMENTS): quicklook/QuickLook.entitlements
 	@mkdir -p $(B)
 	cp $< $@
 	if [ -n "$(TEAM_ID)" ]; then \
-		plutil -insert com.apple.application-identifier -string "$(TEAM_ID).$(BUNDLE_ID).quicklook" $@ && \
-		plutil -insert com.apple.developer.team-identifier -string "$(TEAM_ID)" $@; \
+		/usr/libexec/PlistBuddy -c "Add :com.apple.application-identifier string $(TEAM_ID).$(BUNDLE_ID).quicklook" \
+			-c "Add :com.apple.developer.team-identifier string $(TEAM_ID)" $@; \
 	fi
 	plutil -lint $@
 
