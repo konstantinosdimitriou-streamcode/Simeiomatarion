@@ -8,6 +8,8 @@ The app version lives in [`VERSION`](VERSION) and the build number in [`BUILD_NU
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-14
+
 ### Added
 
 - View modes for Markdown, CSV, TSV, HTML, SVG and JSON files: Editor Only, Editor and Preview, or Preview Only, chosen from a switch at the right of the status bar or the View menu (Preview ⌥⌘P toggles the side preview, Preview Only ⌥⌘⇧P). Each format remembers its own choice: Markdown, TSV and SVG open beside a preview, CSV opens in its editable table, HTML and JSON open in the editor.
