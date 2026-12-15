@@ -64,7 +64,7 @@ SCI_SRC := $(wildcard $(UP)/scintilla/src/*.cxx)
 COCOA_SRC := $(UP)/scintilla/cocoa/PlatCocoa.mm $(UP)/scintilla/cocoa/ScintillaCocoa.mm $(UP)/scintilla/cocoa/ScintillaView.mm $(UP)/scintilla/cocoa/InfoBar.mm
 BOOST_SRC := $(UP)/boostregex/BoostRegExSearch.cxx $(UP)/boostregex/UTF8DocumentIterator.cxx
 LEX_SRC := $(wildcard $(UP)/lexilla/src/*.cxx) $(wildcard $(UP)/lexilla/lexlib/*.cxx) $(wildcard $(UP)/lexilla/lexers/*.cxx)
-APP_MM := src/main.mm src/AppDelegate.mm src/DocumentTab.mm src/Search.mm src/LangCatalog.mm src/EditorSettings.mm src/MacroStore.mm src/EditorActions.mm src/StyleTheme.mm src/OutlineIndex.mm src/SnippetStore.mm src/PreviewHTML.mm src/StructuredPreview.mm src/CodeHighlighter.mm src/CommandPalette.mm src/GitGutter.mm src/UserLanguages.mm src/ClipboardHistory.mm src/MinimapView.mm src/Localization.mm src/TextTools.mm src/OfficeOpen.mm src/SandboxAccess.mm
+APP_MM := src/main.mm src/AppDelegate.mm src/DocumentTab.mm src/Search.mm src/LangCatalog.mm src/EditorSettings.mm src/MacroStore.mm src/EditorActions.mm src/StyleTheme.mm src/OutlineIndex.mm src/SnippetStore.mm src/PreviewHTML.mm src/StructuredPreview.mm src/CodeHighlighter.mm src/CommandPalette.mm src/GitGutter.mm src/UserLanguages.mm src/ClipboardHistory.mm src/MinimapView.mm src/Localization.mm src/TextTools.mm src/OfficeOpen.mm src/SandboxAccess.mm src/DefaultApps.mm
 APP_CC := src/Encoding.cc
 
 SCI_OBJ := $(patsubst $(UP)/scintilla/src/%.cxx,$(B)/obj/sci/%.o,$(SCI_SRC))
@@ -146,7 +146,7 @@ $(B)/obj/app/port_tests.o: tests/port_tests.mm
 
 $(APP)/Contents/MacOS/Simeiomatarion: $(APP_OBJ) $(ENGINE_OBJ)
 	@mkdir -p $(dir $@)
-	$(CXX) $(SYS) -fobjc-arc $^ -framework Cocoa -framework QuartzCore -framework CoreFoundation -framework WebKit -framework PDFKit -liconv -lz -o $@
+	$(CXX) $(SYS) -fobjc-arc $^ -framework Cocoa -framework QuartzCore -framework CoreFoundation -framework WebKit -framework PDFKit -framework UniformTypeIdentifiers -liconv -lz -o $@
 
 $(B)/port_tests: $(TEST_OBJ) $(ENGINE_OBJ)
 	$(CXX) $(SYS) -fobjc-arc $^ -framework Cocoa -framework QuartzCore -framework CoreFoundation -framework PDFKit -liconv -lz -o $@
