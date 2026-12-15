@@ -65,6 +65,25 @@ static void TestEncoding(void) {
 	Expect(decoded.encoding == kEncodingWindows1252, "windows-1252 fallback");
 	Expect(decoded.utf8.size() > 0, "windows-1252 produced text");
 
+	{
+		NSURL *page = [NppPreviewTemporaryFolder() URLByAppendingPathComponent:@"page.html"];
+		NSURL *access = NppPreviewReadAccessURL(page, [NSURL fileURLWithPath:@"/tmp" isDirectory:YES]);
+		NSString *prefix = [access.path hasSuffix:@"/"] ? access.path : [access.path stringByAppendingString:@"/"];
+		Expect([page.path hasPrefix:prefix], "preview page lies inside its read access folder");
+	}
+	{
+		BOOL tabs = NO;
+		NSInteger width = 0;
+		BOOL found = NppDetectIndentation(@"{\n  \"a\": {\n    \"b\": 1,\n    \"c\": 2\n  },\n  \"d\": 3\n}\n", &tabs, &width);
+		Expect(found && !tabs && width == 2, "indent detected as 2 spaces");
+		found = NppDetectIndentation(@"def f():\n    if x:\n        y()\n    return 1\n\nclass A:\n    pass\n", &tabs, &width);
+		Expect(found && !tabs && width == 4, "indent detected as 4 spaces");
+		found = NppDetectIndentation(@"int f() {\n\tif (x) {\n\t\ty();\n\t}\n\treturn 1;\n}\n", &tabs, &width);
+		Expect(found && tabs, "indent detected as tabs");
+		found = NppDetectIndentation(@"one\ntwo\nthree\n", &tabs, &width);
+		Expect(!found, "no indent in flat text");
+	}
+
 	// "Καλημέρα κόσμε" saved as Windows-1253 opens as Greek, not as Windows-1252.
 	const uint8_t greek1253[] = {0xCA, 0xE1, 0xEB, 0xE7, 0xEC, 0xDD, 0xF1, 0xE1, ' ', 0xEA, 0xFC, 0xF3, 0xEC, 0xE5};
 	decoded = DecodeBuffer(greek1253, sizeof greek1253);
@@ -445,6 +464,10 @@ static void TestMarkdown(void) {
 	Expect([json rangeOfString:@"\"z\""].location < [json rangeOfString:@"\"a\""].location, "json keeps key order");
 	Expect([json containsString:@"<span class=\"jb\">true</span>"] && [json containsString:@"<span class=\"jz\">null</span>"] && [json containsString:@"q&quot;\u00e9"], "json values");
 	Expect([NppJSONHTML(@"{\n  \"a\": 1,\n  \"b\": }") containsString:@"line 3, column 9"], "json error position");
+	NSString *whole = NppJSONHTML(@"{\"a\": {\"x\": 1, \"y\": [2, 3]}, \"b\": true}");
+	Expect([whole containsString:@"<div class=\"jclose\">]</div>"] && [whole containsString:@"<div class=\"jclose\">}<span class=\"jp\">,</span></div>"], "json closing brackets, comma after a member");
+	Expect([whole containsString:@"<span class=\"jn\">2</span><span class=\"jp\">,</span>"] && [whole containsString:@"<span class=\"jn\">3</span></div>"] && [whole containsString:@"<span class=\"jb\">true</span></div>"], "json commas only between values");
+	Expect(![whole containsString:@"npp-comma"], "json comma markers all resolved");
 	Expect([NppPreviewBody(@"<svg xmlns='http://www.w3.org/2000/svg'/>", NppPreviewKindSVG) containsString:@"data:image/svg+xml;base64,"], "svg preview");
 }
 

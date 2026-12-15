@@ -66,7 +66,11 @@
 		@"addNext": @"ctrl+d",
 		@"pin": @"cmd+alt+t",
 		@"minimap": @"cmd+alt+m",
-		@"snippets": @"cmd+alt+k"
+		@"snippets": @"cmd+alt+k",
+		@"folderFilter": @"cmd+shift+e",
+		@"previewSmaller": @"cmd+alt+[",
+		@"previewEqual": @"cmd+alt+=",
+		@"previewBigger": @"cmd+alt+]"
 	};
 }
 

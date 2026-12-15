@@ -16,6 +16,10 @@
 - (void)documentTab:(DocumentTab *)tab deletedText:(NSString *)text at:(NSInteger)position;
 @end
 
+// Guesses a text's indentation from its leading whitespace. Returns NO when there
+// are too few indented lines to tell. width is 0 for tabs.
+BOOL NppDetectIndentation(NSString *text, BOOL *usesTabs, NSInteger *width);
+
 @interface DocumentTab : NSObject <ScintillaNotificationProtocol>
 @property (nonatomic, strong) ScintillaView *editor;
 @property (nonatomic, copy) NSString *path;
@@ -32,6 +36,15 @@
 // Opened past the large-file threshold: no colouring, wrapping, preview or outline.
 @property (nonatomic, assign) BOOL largeFile;
 @property (nonatomic, assign) NSUInteger gitGeneration;
+// Indentation for this file: indentTabs -1 follows the settings, 0 spaces, 1 tabs;
+// indentWidth 0 follows the settings. Detected when text is loaded unless indentManual.
+@property (nonatomic, assign) NSInteger indentTabs;
+@property (nonatomic, assign) NSInteger indentWidth;
+@property (nonatomic, assign) BOOL indentManual;
+- (BOOL)effectiveUseTabs;
+- (NSInteger)effectiveIndentWidth;
+- (void)detectIndentation;
+- (void)applyIndentation;
 - (ScintillaView *)mirrorView;
 - (ScintillaView *)existingMirror;
 - (void)discardMirror;

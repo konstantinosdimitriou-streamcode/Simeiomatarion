@@ -27,6 +27,72 @@ static int KeywordIndex(NSString *name) {
 	return -1;
 }
 
+BOOL NppDetectIndentation(NSString *text, BOOL *usesTabs, NSInteger *width) {
+	NSUInteger length = text.length;
+	NSUInteger start = 0;
+	NSInteger lines = 0;
+	NSInteger tabLines = 0;
+	NSInteger spaceLines = 0;
+	NSInteger previous = 0;
+	NSInteger deltas[9] = {0};
+	while (start < length && lines < 5000) {
+		NSRange lineRange = [text lineRangeForRange:NSMakeRange(start, 0)];
+		start = NSMaxRange(lineRange);
+		lines++;
+		NSUInteger index = lineRange.location;
+		NSUInteger end = NSMaxRange(lineRange);
+		unichar first = index < end ? [text characterAtIndex:index] : '\n';
+		if (first == '\t') {
+			tabLines++;
+			previous = -1;
+			continue;
+		}
+		NSInteger spaces = 0;
+		while (index < end && [text characterAtIndex:index] == ' ') {
+			spaces++;
+			index++;
+		}
+		unichar next = index < end ? [text characterAtIndex:index] : '\n';
+		if (next == '\n' || next == '\r' || next == '\t') {
+			continue;
+		}
+		// " * text" continues a block comment: one space, not an indent level.
+		if (next == '*' && spaces > 0) {
+			continue;
+		}
+		if (spaces > 0) {
+			spaceLines++;
+		}
+		if (previous >= 0) {
+			NSInteger delta = labs(spaces - previous);
+			if (delta > 0 && delta <= 8) {
+				deltas[delta]++;
+			}
+		}
+		previous = spaces;
+	}
+	if (tabLines + spaceLines < 3) {
+		return NO;
+	}
+	if (tabLines > spaceLines) {
+		*usesTabs = YES;
+		*width = 0;
+		return YES;
+	}
+	NSInteger best = 0;
+	for (NSInteger candidate : {2, 4, 8, 3}) {
+		if (deltas[candidate] > deltas[best]) {
+			best = candidate;
+		}
+	}
+	if (best == 0) {
+		return NO;
+	}
+	*usesTabs = NO;
+	*width = best;
+	return YES;
+}
+
 @implementation DocumentTab {
 	EditorSettings *_settings;
 	BOOL _dark;
@@ -50,6 +116,7 @@ static int KeywordIndex(NSString *name) {
 		_lexerName = @"null";
 		_keywordStorage = [NSMutableArray array];
 		_monitorFD = -1;
+		_indentTabs = -1;
 		[_editor message:SCI_SETCODEPAGE wParam:SC_CP_UTF8 lParam:0];
 		[_editor message:SCI_SETEOLMODE wParam:SC_EOL_LF lParam:0];
 		[_editor message:SCI_SETMULTIPLESELECTION wParam:1 lParam:0];
@@ -93,6 +160,9 @@ static int KeywordIndex(NSString *name) {
 	}
 	[self.editor setString:text ?: @""];
 	[self.editor message:SCI_EMPTYUNDOBUFFER];
+	if (!self.indentManual) {
+		[self detectIndentation];
+	}
 	[self.editor message:SCI_COLOURISE wParam:0 lParam:-1];
 	if (readonly) {
 		[self.editor message:SCI_SETREADONLY wParam:1 lParam:0];
@@ -125,6 +195,7 @@ static int KeywordIndex(NSString *name) {
 	[editor setFontName:settings.fontName ?: @"Menlo" size:settings.fontSize bold:NO italic:NO];
 	[editor message:SCI_SETTABWIDTH wParam:static_cast<uptr_t>(MAX(1, settings.tabWidth)) lParam:0];
 	[editor message:SCI_SETUSETABS wParam:settings.useTabs ? 1 : 0 lParam:0];
+	[self applyIndentTo:editor];
 	[editor message:SCI_SETWRAPMODE wParam:settings.wrap && !self.largeFile ? 1 : 0 lParam:0];
 	[editor message:SCI_SETMARGINWIDTHN wParam:0 lParam:settings.lineNumbers ? 46 : 0];
 	[editor message:SCI_SETMARGINTYPEN wParam:0 lParam:SC_MARGIN_NUMBER];
@@ -257,6 +328,43 @@ static int KeywordIndex(NSString *name) {
 	[self.editor message:SCI_SETSAVEPOINT];
 	self.dirty = NO;
 	[self.delegate documentTabDidChange:self];
+}
+
+- (BOOL)effectiveUseTabs {
+	return self.indentTabs >= 0 ? self.indentTabs == 1 : _settings.useTabs;
+}
+
+- (NSInteger)effectiveIndentWidth {
+	return self.indentWidth > 0 ? self.indentWidth : MAX(1, _settings ? _settings.tabWidth : 4);
+}
+
+- (void)detectIndentation {
+	BOOL tabs = NO;
+	NSInteger width = 0;
+	if (NppDetectIndentation([self.editor string] ?: @"", &tabs, &width)) {
+		self.indentTabs = tabs ? 1 : 0;
+		self.indentWidth = width;
+	} else {
+		self.indentTabs = -1;
+		self.indentWidth = 0;
+	}
+	[self applyIndentation];
+}
+
+- (void)applyIndentTo:(ScintillaView *)editor {
+	if (!editor || !_settings) {
+		return;
+	}
+	BOOL tabs = [self effectiveUseTabs];
+	NSInteger width = [self effectiveIndentWidth];
+	[editor message:SCI_SETUSETABS wParam:tabs ? 1 : 0 lParam:0];
+	[editor message:SCI_SETTABWIDTH wParam:static_cast<uptr_t>(tabs ? width : MAX(1, _settings.tabWidth)) lParam:0];
+	[editor message:SCI_SETINDENT wParam:static_cast<uptr_t>(width) lParam:0];
+}
+
+- (void)applyIndentation {
+	[self applyIndentTo:self.editor];
+	[self applyIndentTo:_mirror];
 }
 
 - (void)applySettings:(EditorSettings *)settings dark:(BOOL)dark {
@@ -503,7 +611,7 @@ static int KeywordIndex(NSString *name) {
 	BOOL opens = trimmed.length && ([trimmed hasSuffix:@"{"] || [trimmed hasSuffix:@"("] || [trimmed hasSuffix:@"["] || [trimmed hasSuffix:@":"]);
 	NSString *extra = @"";
 	if (opens) {
-		extra = _settings.useTabs ? @"\t" : [@"" stringByPaddingToLength:MAX(1, _settings.tabWidth) withString:@" " startingAtIndex:0];
+		extra = [self effectiveUseTabs] ? @"\t" : [@"" stringByPaddingToLength:(NSUInteger)[self effectiveIndentWidth] withString:@" " startingAtIndex:0];
 	}
 	long next = [self.editor message:SCI_GETCHARAT wParam:(uptr_t)position lParam:0];
 	BOOL closes = next == '}' || next == ')' || next == ']';
