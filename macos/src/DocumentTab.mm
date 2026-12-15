@@ -60,13 +60,14 @@ static int KeywordIndex(NSString *name) {
 		[_editor message:SCI_SETMARGINMASKN wParam:2 lParam:SC_MASK_FOLDERS];
 		[_editor message:SCI_SETMARGINSENSITIVEN wParam:2 lParam:1];
 		[_editor message:SCI_SETAUTOMATICFOLD wParam:(SC_AUTOMATICFOLD_SHOW | SC_AUTOMATICFOLD_CLICK | SC_AUTOMATICFOLD_CHANGE) lParam:0];
-		[_editor message:SCI_MARKERDEFINE wParam:SC_MARKNUM_FOLDEROPEN lParam:SC_MARK_BOXMINUS];
-		[_editor message:SCI_MARKERDEFINE wParam:SC_MARKNUM_FOLDER lParam:SC_MARK_BOXPLUS];
-		[_editor message:SCI_MARKERDEFINE wParam:SC_MARKNUM_FOLDERSUB lParam:SC_MARK_VLINE];
-		[_editor message:SCI_MARKERDEFINE wParam:SC_MARKNUM_FOLDERTAIL lParam:SC_MARK_LCORNER];
-		[_editor message:SCI_MARKERDEFINE wParam:SC_MARKNUM_FOLDEREND lParam:SC_MARK_BOXPLUSCONNECTED];
-		[_editor message:SCI_MARKERDEFINE wParam:SC_MARKNUM_FOLDEROPENMID lParam:SC_MARK_BOXMINUSCONNECTED];
-		[_editor message:SCI_MARKERDEFINE wParam:SC_MARKNUM_FOLDERMIDTAIL lParam:SC_MARK_TCORNER];
+		// Quiet chevron-style fold markers, without the connecting lines.
+		[_editor message:SCI_MARKERDEFINE wParam:SC_MARKNUM_FOLDEROPEN lParam:SC_MARK_ARROWDOWN];
+		[_editor message:SCI_MARKERDEFINE wParam:SC_MARKNUM_FOLDER lParam:SC_MARK_ARROW];
+		[_editor message:SCI_MARKERDEFINE wParam:SC_MARKNUM_FOLDERSUB lParam:SC_MARK_EMPTY];
+		[_editor message:SCI_MARKERDEFINE wParam:SC_MARKNUM_FOLDERTAIL lParam:SC_MARK_EMPTY];
+		[_editor message:SCI_MARKERDEFINE wParam:SC_MARKNUM_FOLDEREND lParam:SC_MARK_ARROW];
+		[_editor message:SCI_MARKERDEFINE wParam:SC_MARKNUM_FOLDEROPENMID lParam:SC_MARK_ARROWDOWN];
+		[_editor message:SCI_MARKERDEFINE wParam:SC_MARKNUM_FOLDERMIDTAIL lParam:SC_MARK_EMPTY];
 		[_editor message:SCI_SETCARETLINEVISIBLE wParam:1 lParam:0];
 		[_editor message:SCI_USEPOPUP wParam:0 lParam:0];
 	}
@@ -332,7 +333,14 @@ static int KeywordIndex(NSString *name) {
 	[editor setColorProperty:SCI_STYLESETBACK parameter:STYLE_DEFAULT value:background];
 	[editor setGeneralProperty:SCI_STYLECLEARALL parameter:0 value:0];
 	[editor setColorProperty:SCI_STYLESETFORE parameter:STYLE_LINENUMBER value:_dark ? SRGB(133, 133, 133) : SRGB(128, 128, 128)];
-	[editor setColorProperty:SCI_STYLESETBACK parameter:STYLE_LINENUMBER value:_dark ? SRGB(37, 37, 38) : SRGB(240, 240, 240)];
+	[editor setColorProperty:SCI_STYLESETBACK parameter:STYLE_LINENUMBER value:background];
+	long marginBack = _dark ? 0x1E1E1E : 0xFFFFFF;
+	[editor message:SCI_SETFOLDMARGINCOLOUR wParam:1 lParam:marginBack];
+	[editor message:SCI_SETFOLDMARGINHICOLOUR wParam:1 lParam:marginBack];
+	for (int marker = SC_MARKNUM_FOLDEREND; marker <= SC_MARKNUM_FOLDEROPEN; marker++) {
+		[editor message:SCI_MARKERSETFORE wParam:(uptr_t)marker lParam:_dark ? 0x8A8A8A : 0xA0A0A0];
+		[editor message:SCI_MARKERSETBACK wParam:(uptr_t)marker lParam:_dark ? 0x8A8A8A : 0xA0A0A0];
+	}
 	[editor setColorProperty:SCI_SETCARETFORE parameter:0 value:foreground];
 	[editor message:SCI_SETCARETLINEBACK wParam:_dark ? 0x282828 : 0xF5F5F5 lParam:0];
 
