@@ -772,6 +772,21 @@ static void TestCodeHighlighter(NSString *path) {
 	NppSetCodeHighlighter(nil);
 }
 
+static void TestQuickOpenKeys(void) {
+	Expect(NppQuickOpenKeyForCommand(@selector(insertNewline:)) == NppQuickOpenKeyOpen, "quick open: Return opens the selected row");
+	Expect(NppQuickOpenKeyForCommand(@selector(moveUp:)) == NppQuickOpenKeyUp && NppQuickOpenKeyForCommand(@selector(moveDown:)) == NppQuickOpenKeyDown, "quick open: arrows move the selection");
+	Expect(NppQuickOpenKeyForCommand(@selector(cancelOperation:)) == NppQuickOpenKeyClose, "quick open: Esc closes");
+	Expect(NppQuickOpenKeyForCommand(@selector(insertText:)) == NppQuickOpenKeyNone && NppQuickOpenKeyForCommand(@selector(deleteBackward:)) == NppQuickOpenKeyNone, "quick open: typing and deleting only filter");
+	NSSearchField *field = [[NSSearchField alloc] initWithFrame:NSMakeRect(0, 0, 200, 24)];
+	field.target = field;
+	field.action = @selector(selectAll:);
+	NppConfigureQuickOpenField(field);
+	field.stringValue = @"read";
+	Expect(field.action == NULL && field.target == nil, "quick open: the search field sends no action while typing");
+	Expect(!field.sendsSearchStringImmediately && field.sendsWholeSearchString, "quick open: the search field waits for the whole string");
+	Expect(![field sendAction:field.action to:field.target], "quick open: a pause in typing opens nothing");
+}
+
 int main(int argc, const char *argv[]) {
 	@autoreleasepool {
 		NSApplication *application = [NSApplication sharedApplication];
@@ -796,6 +811,7 @@ int main(int argc, const char *argv[]) {
 		TestGitDiffParse();
 		TestAdaptivePage();
 		TestRemoteContentBlocking();
+		TestQuickOpenKeys();
 		if (argc > 1) {
 			TestLanguages(@(argv[1]));
 			TestJSONStyle(@(argv[1]));

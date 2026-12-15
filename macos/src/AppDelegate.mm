@@ -6142,17 +6142,22 @@ static NSString *NppMenuSymbol(NSString *title) {
 	}
 	if (control == _quickOpenField) {
 		NSInteger count = (NSInteger)_quickOpenRows.count;
-		if (command == @selector(moveDown:) || command == @selector(moveUp:)) {
+		NppQuickOpenKey key = NppQuickOpenKeyForCommand(command);
+		if (key == NppQuickOpenKeyUp || key == NppQuickOpenKeyDown) {
 			if (count == 0) {
 				return YES;
 			}
-			NSInteger row = _quickOpenTable.selectedRow + (command == @selector(moveDown:) ? 1 : -1);
+			NSInteger row = _quickOpenTable.selectedRow + (key == NppQuickOpenKeyDown ? 1 : -1);
 			row = MIN(count - 1, MAX(0, row));
 			[_quickOpenTable selectRowIndexes:[NSIndexSet indexSetWithIndex:(NSUInteger)row] byExtendingSelection:NO];
 			[_quickOpenTable scrollRowToVisible:row];
 			return YES;
 		}
-		if (command == @selector(cancelOperation:)) {
+		if (key == NppQuickOpenKeyOpen) {
+			[self confirmQuickOpen:control];
+			return YES;
+		}
+		if (key == NppQuickOpenKeyClose) {
 			[_quickOpenPanel close];
 			return YES;
 		}
@@ -8462,8 +8467,7 @@ static NSString *const kSourceURL = @"https://github.com/konstantinosdimitriou-s
 		NSView *content = _quickOpenPanel.contentView;
 		_quickOpenField = [[NSSearchField alloc] initWithFrame:NSMakeRect(16, 320, 528, 28)];
 		_quickOpenField.placeholderString = @"Type a file or tab name";
-		_quickOpenField.target = self;
-		_quickOpenField.action = @selector(confirmQuickOpen:);
+		NppConfigureQuickOpenField(_quickOpenField);
 		_quickOpenField.delegate = (id<NSSearchFieldDelegate>)self;
 		NSScrollView *scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(16, 16, 528, 292)];
 		scroll.hasVerticalScroller = YES;

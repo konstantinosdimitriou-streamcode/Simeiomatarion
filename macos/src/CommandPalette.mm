@@ -342,3 +342,27 @@ static NSString *NppShortcutText(NSMenuItem *item) {
 }
 
 @end
+
+NppQuickOpenKey NppQuickOpenKeyForCommand(SEL command) {
+	if (command == @selector(moveUp:)) {
+		return NppQuickOpenKeyUp;
+	}
+	if (command == @selector(moveDown:)) {
+		return NppQuickOpenKeyDown;
+	}
+	if (command == @selector(insertNewline:) || command == @selector(insertLineBreak:) || command == @selector(insertNewlineIgnoringFieldEditor:)) {
+		return NppQuickOpenKeyOpen;
+	}
+	if (command == @selector(cancelOperation:)) {
+		return NppQuickOpenKeyClose;
+	}
+	return NppQuickOpenKeyNone;
+}
+
+void NppConfigureQuickOpenField(NSSearchField *field) {
+	field.target = nil;
+	field.action = NULL;
+	field.sendsSearchStringImmediately = NO;
+	field.sendsWholeSearchString = YES;
+}
+
