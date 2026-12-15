@@ -309,6 +309,8 @@ static NSDictionary<NSString *, NSString *> *GreekTable(void) {
 			@"Stop Recording": @"Διακοπή εγγραφής",
 			@"Summary…": @"Σύνοψη…",
 			@"Sync Scrolling": @"Συγχρονισμένη κύλιση",
+			@"Load Remote Content in Previews": @"Φόρτωση απομακρυσμένου περιεχομένου στις προεπισκοπήσεις",
+			@"Load remote content in previews": @"Φόρτωση απομακρυσμένου περιεχομένου στις προεπισκοπήσεις",
 			@"System": @"Σύστημα",
 			@"Tail": @"Ουρά",
 			@"TAB to Space": @"Στηλοθέτης σε κενό",

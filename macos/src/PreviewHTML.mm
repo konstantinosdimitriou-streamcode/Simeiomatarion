@@ -1694,3 +1694,19 @@ NSString *NppPreviewAdaptivePage(NSString *text, NppPreviewKind kind) {
 NSString *NppPreviewHTML(NSString *text, NSString *language, NSString *lexer, BOOL dark) {
 	return NppPreviewPage(text, NppPreviewKindFor(language, lexer, nil), dark);
 }
+
+#pragma mark - Remote content
+
+static NSString *const kNppLoadRemoteContentKey = @"loadRemotePreviewContent";
+
+BOOL NppPreviewLoadsRemoteContent(void) {
+	return [[NSUserDefaults standardUserDefaults] boolForKey:kNppLoadRemoteContentKey];
+}
+
+void NppPreviewSetLoadsRemoteContent(BOOL on) {
+	[[NSUserDefaults standardUserDefaults] setBool:on forKey:kNppLoadRemoteContentKey];
+}
+
+NSString *NppPreviewRemoteBlockRulesJSON(void) {
+	return @"[{\"trigger\":{\"url-filter\":\"^https?://\"},\"action\":{\"type\":\"block\"}}]";
+}

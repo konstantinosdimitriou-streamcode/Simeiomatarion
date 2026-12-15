@@ -72,3 +72,13 @@ NSString *NppPreviewBodyHTML(NSString *text, NSString *language, NSString *lexer
 
 // A complete page, styled for the light or dark appearance.
 NSString *NppPreviewHTML(NSString *text, NSString *language, NSString *lexer, BOOL dark);
+
+// Remote content in previews. Markdown and HTML documents can refer to images,
+// styles, fonts and media on the internet. By default the preview and the PDF
+// export block every http(s) load; the user can allow them in Preferences or the
+// View menu. The setting lives in the user defaults and is off unless turned on.
+BOOL NppPreviewLoadsRemoteContent(void);
+void NppPreviewSetLoadsRemoteContent(BOOL on);
+
+// WebKit content rule list (JSON) that blocks every http and https load.
+NSString *NppPreviewRemoteBlockRulesJSON(void);

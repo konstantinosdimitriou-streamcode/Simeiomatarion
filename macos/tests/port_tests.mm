@@ -707,6 +707,39 @@ static void TestAdaptivePage(void) {
 	Expect([csv containsString:@"class=\"wide\""] && [csv containsString:@"data-table"] && [csv containsString:@".table-tools{display:none}"], "Quick Look CSV page is a wide table without the filter box");
 }
 
+static void TestRemoteContentBlocking(void) {
+	NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+	id saved = [defaults objectForKey:@"loadRemotePreviewContent"];
+	[defaults removeObjectForKey:@"loadRemotePreviewContent"];
+	Expect(!NppPreviewLoadsRemoteContent(), "remote preview content is off by default");
+	NppPreviewSetLoadsRemoteContent(YES);
+	Expect(NppPreviewLoadsRemoteContent() && [defaults boolForKey:@"loadRemotePreviewContent"], "remote preview content setting is saved in the user defaults");
+	NppPreviewSetLoadsRemoteContent(NO);
+	Expect(!NppPreviewLoadsRemoteContent(), "remote preview content can be turned off again");
+	if (saved) {
+		[defaults setObject:saved forKey:@"loadRemotePreviewContent"];
+	} else {
+		[defaults removeObjectForKey:@"loadRemotePreviewContent"];
+	}
+
+	NSData *json = [NppPreviewRemoteBlockRulesJSON() dataUsingEncoding:NSUTF8StringEncoding];
+	NSArray *rules = json ? [NSJSONSerialization JSONObjectWithData:json options:0 error:nil] : nil;
+	NSDictionary *rule = [rules isKindOfClass:[NSArray class]] && rules.count == 1 ? rules[0] : nil;
+	Expect([rule[@"action"][@"type"] isEqualToString:@"block"], "remote content rule list blocks");
+	NSString *filter = rule[@"trigger"][@"url-filter"];
+	NSRegularExpression *rx = filter ? [NSRegularExpression regularExpressionWithPattern:filter options:NSRegularExpressionCaseInsensitive error:nil] : nil;
+	BOOL (^matches)(NSString *) = ^BOOL(NSString *url) {
+		return rx && [rx firstMatchInString:url options:0 range:NSMakeRange(0, url.length)] != nil;
+	};
+	Expect(matches(@"http://example.com/a.png") && matches(@"https://example.com/a.png") && matches(@"HTTPS://EXAMPLE.COM/A.PNG"), "remote content rule matches http and https");
+	Expect(!matches(@"file:///Users/me/notes/a.png") && !matches(@"data:image/png;base64,AAAA") && !matches(@"about:blank"), "remote content rule leaves local pages and pictures alone");
+
+	NppSetUILanguage(@"el");
+	Expect([NppL(@"Load Remote Content in Previews") hasPrefix:@"Φόρτωση απομακρυσμένου"] && [NppL(@"Load remote content in previews") hasPrefix:@"Φόρτωση απομακρυσμένου"], "remote content setting is in Greek");
+	NppSetUILanguage(@"en");
+	Expect([NppL(@"Load remote content in previews") isEqualToString:@"Load remote content in previews"], "remote content setting is in English");
+}
+
 static void TestGitDiffParse(void) {
 	NSArray *changes = NppGitParseUnifiedDiff(@"diff --git a/x b/x\n@@ -0,0 +1,2 @@\n+a\n+b\n@@ -5 +7 @@\n-x\n+y\n@@ -9,2 +10,0 @@\n-p\n-q\n");
 	NSArray *expected = @[@[@0, @(NppGitChangeAdded)], @[@1, @(NppGitChangeAdded)], @[@6, @(NppGitChangeModified)], @[@10, @(NppGitChangeDeleted)]];
@@ -762,6 +795,7 @@ int main(int argc, const char *argv[]) {
 		TestPaletteScore();
 		TestGitDiffParse();
 		TestAdaptivePage();
+		TestRemoteContentBlocking();
 		if (argc > 1) {
 			TestLanguages(@(argv[1]));
 			TestJSONStyle(@(argv[1]));

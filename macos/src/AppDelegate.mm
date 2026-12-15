@@ -2370,6 +2370,10 @@ static NSURL *NppURLWithoutFragment(NSURL *url) {
 	NSArray<NppSymbol *> *_outlineRows;
 	NSInteger _sidebarPage;
 	WKWebView *_preview;
+	WKUserContentController *_previewContent;
+	WKContentRuleList *_remoteBlockRules;
+	BOOL _previewRulesInstalled;
+	BOOL _remoteRulesCompiling;
 	BOOL _previewVisible;
 	BOOL _previewOnly;
 	NSHashTable<DocumentTab *> *_csvTooLarge;
@@ -3912,6 +3916,7 @@ static NSString *NppMenuSymbol(NSString *title) {
 			@"Stop tail -f": @"text.append",
 			@"Summary…": @"list.bullet",
 			@"Sync Scrolling": @"arrow.up.and.down",
+			@"Load Remote Content in Previews": @"network",
 			@"System": @"circle.lefthalf.filled",
 			@"TAB to Space": @"arrow.left.and.right",
 			@"Tail": @"text.append",
@@ -4289,6 +4294,9 @@ static NSString *NppMenuSymbol(NSString *title) {
 	NSMenuItem *minimapItem = [self item:@"Minimap" action:@selector(toggleMinimap:) command:@"minimap"];
 	minimapItem.state = _settings.showMinimap ? NSControlStateValueOn : NSControlStateValueOff;
 	[view addItem:minimapItem];
+	NSMenuItem *remoteItem = [self item:@"Load Remote Content in Previews" action:@selector(toggleRemotePreviewContent:) command:nil];
+	remoteItem.state = NppPreviewLoadsRemoteContent() ? NSControlStateValueOn : NSControlStateValueOff;
+	[view addItem:remoteItem];
 	NSMenuItem *gitItem = [self item:@"Show Git Changes" action:@selector(toggleGitChanges:) command:nil];
 	gitItem.state = _settings.gitChanges ? NSControlStateValueOn : NSControlStateValueOff;
 	gitItem.hidden = NppIsSandboxed();
@@ -8077,12 +8085,13 @@ static NSString *const kSourceURL = @"https://github.com/konstantinosdimitriou-s
 			@[NppL(@"Show the file size"), @816, @330, @442],
 			@[NppL(@"Character panel"), @817, @330, @414],
 			@[NppL(@"Open a dragged tab in a new window"), @818, @330, @386],
-			@[NppL(@"Format JSON and XML"), @819, @330, @358]
+			@[NppL(@"Format JSON and XML"), @819, @330, @358],
+			@[NppL(@"Load remote content in previews"), @823, @20, @500]
 		];
 		NSMutableArray *views = [NSMutableArray array];
 		for (NSArray *check in checks) {
 			NSButton *button = [NSButton checkboxWithTitle:check[0] target:nil action:nil];
-			button.frame = NSMakeRect([check[2] doubleValue], [check[3] doubleValue], 300, 24);
+			button.frame = NSMakeRect([check[2] doubleValue], [check[3] doubleValue], [check[1] integerValue] == 823 ? 600 : 300, 24);
 			button.tag = [check[1] integerValue];
 			[views addObject:button];
 		}
@@ -8152,6 +8161,7 @@ static NSString *const kSourceURL = @"https://github.com/konstantinosdimitriou-s
 	whitespace.state = _settings.showWhitespace ? NSControlStateValueOn : NSControlStateValueOff;
 	[theme selectItemAtIndex:[_settings.theme isEqualToString:@"light"] ? 1 : ([_settings.theme isEqualToString:@"dark"] ? 2 : 0)];
 	confirmClose.state = _settings.confirmClose ? NSControlStateValueOn : NSControlStateValueOff;
+	[(NSButton *)[_preferencesWindow.contentView viewWithTag:823] setState:NppPreviewLoadsRemoteContent() ? NSControlStateValueOn : NSControlStateValueOff];
 	for (NSNumber *tag in @[@810, @811, @812, @813, @814, @815, @816, @817, @818, @819]) {
 		NSButton *button = [_preferencesWindow.contentView viewWithTag:tag.integerValue];
 		BOOL value = YES;
@@ -8225,6 +8235,10 @@ static NSString *const kSourceURL = @"https://github.com/konstantinosdimitriou-s
 	_settings.uiLanguage = language.indexOfSelectedItem == 1 ? @"en" : (language.indexOfSelectedItem == 2 ? @"el" : @"system");
 	_settings.fileSizeUnit = unit.indexOfSelectedItem == 1 ? @"kb" : (unit.indexOfSelectedItem == 2 ? @"mb" : @"auto");
 	NppSetUILanguage(_settings.uiLanguage);
+	BOOL loadRemote = [(NSButton *)[content viewWithTag:823] state] == NSControlStateValueOn;
+	if (loadRemote != NppPreviewLoadsRemoteContent()) {
+		[self applyLoadRemoteContent:loadRemote];
+	}
 	NSMutableDictionary *shortcutMap = [NSMutableDictionary dictionary];
 	for (NSDictionary *row in _shortcutRows) {
 		if ([row[@"command"] length] && [row[@"keys"] length]) {
@@ -10929,6 +10943,8 @@ static NSArray<NSDictionary *> *NppCollectFolderMatches(NSString *root, NSString
 		WKContentWorld *world = WKContentWorld.defaultClientWorld;
 		[configuration.userContentController addScriptMessageHandler:_previewNavigator contentWorld:world name:@"npp"];
 		[configuration.userContentController addUserScript:[[WKUserScript alloc] initWithSource:kNppPreviewScript injectionTime:WKUserScriptInjectionTimeAtDocumentEnd forMainFrameOnly:YES inContentWorld:world]];
+		_previewContent = configuration.userContentController;
+		_previewRulesInstalled = NO;
 		_preview = [[WKWebView alloc] initWithFrame:NSZeroRect configuration:configuration];
 		_preview.identifier = @"npp.preview";
 		_preview.allowsMagnification = YES;
@@ -10948,6 +10964,71 @@ static NSArray<NSDictionary *> *NppCollectFolderMatches(NSString *root, NSString
 	if (_previewOnly && slot.subviews.lastObject != _preview) {
 		[slot addSubview:_preview positioned:NSWindowAbove relativeTo:nil];
 	}
+}
+
+// Remote content in previews: a content rule list blocks every http(s) load
+// (images, styles, fonts, media) in the preview and in the PDF export view unless
+// "Load remote content in previews" is on. Clicked links are not loads: the
+// navigation delegate cancels them and hands them to the default browser.
+- (void)compileRemoteBlockRules:(void (^)(BOOL ok))done {
+	if (_remoteBlockRules) {
+		done(YES);
+		return;
+	}
+	[WKContentRuleListStore.defaultStore compileContentRuleListForIdentifier:@"gr.streamcode.simeiomatarion.block-remote" encodedContentRuleList:NppPreviewRemoteBlockRulesJSON() completionHandler:^(WKContentRuleList *list, NSError *error) {
+		dispatch_async(dispatch_get_main_queue(), ^{
+			if (list) {
+				self->_remoteBlockRules = list;
+			} else {
+				NSLog(@"Simeiomatarion: could not compile the remote content rules: %@", error.localizedDescription);
+				[self setStatusText:@"Remote content could not be blocked, so nothing is shown."];
+			}
+			done(list != nil);
+		});
+	}];
+}
+
+// YES when the preview may load a page now. With remote content off the blocking
+// rules must be in place first, so the first load waits for them to compile.
+- (BOOL)previewRemoteRulesReady {
+	if (NppPreviewLoadsRemoteContent()) {
+		if (_previewRulesInstalled && _remoteBlockRules) {
+			[_previewContent removeContentRuleList:_remoteBlockRules];
+		}
+		_previewRulesInstalled = NO;
+		return YES;
+	}
+	if (!_remoteBlockRules) {
+		if (!_remoteRulesCompiling) {
+			_remoteRulesCompiling = YES;
+			[self compileRemoteBlockRules:^(BOOL ok) {
+				self->_remoteRulesCompiling = NO;
+				if (ok) {
+					[self reloadPreview];
+				}
+			}];
+		}
+		return NO;
+	}
+	if (!_previewRulesInstalled && _previewContent) {
+		[_previewContent addContentRuleList:_remoteBlockRules];
+		_previewRulesInstalled = YES;
+	}
+	return YES;
+}
+
+// Stores the choice and makes the next reloadPreview build the page from scratch.
+- (void)applyLoadRemoteContent:(BOOL)on {
+	NppPreviewSetLoadsRemoteContent(on);
+	_previewShownDocument = nil;
+	_previewShownText = nil;
+}
+
+- (void)toggleRemotePreviewContent:(id)sender {
+	(void)sender;
+	[self applyLoadRemoteContent:!NppPreviewLoadsRemoteContent()];
+	[self buildMenus];
+	[self reloadPreview];
 }
 
 - (NSURL *)previewBaseURLForDocument:(DocumentTab *)document {
@@ -10973,6 +11054,9 @@ static NSArray<NSDictionary *> *NppCollectFolderMatches(NSString *root, NSString
 		if ([responder isKindOfClass:[NSView class]] && document.editor && [(NSView *)responder isDescendantOf:document.editor]) {
 			[_window makeFirstResponder:_preview];
 		}
+	}
+	if (![self previewRemoteRulesReady]) {
+		return; // Loads again once the blocking rules are compiled.
 	}
 	NSString *text = [document utf8Text] ?: @"";
 	BOOL dark = [self darkAppearance];
@@ -11098,6 +11182,14 @@ static BOOL NppSameFolder(NSString *a, NSString *b) {
 	if (_exportView) {
 		return;
 	}
+	if (!NppPreviewLoadsRemoteContent() && !_remoteBlockRules) {
+		[self compileRemoteBlockRules:^(BOOL ok) {
+			if (ok) {
+				[self exportPreviewPDF:sender];
+			}
+		}];
+		return;
+	}
 	NSURL *url = [self askExportURLForDocument:document extension:@"pdf"];
 	if (!url) {
 		return;
@@ -11109,6 +11201,9 @@ static BOOL NppSameFolder(NSString *a, NSString *b) {
 	}
 	WKWebViewConfiguration *configuration = [WKWebViewConfiguration new];
 	configuration.defaultWebpagePreferences.allowsContentJavaScript = NO;
+	if (!NppPreviewLoadsRemoteContent() && _remoteBlockRules) {
+		[configuration.userContentController addContentRuleList:_remoteBlockRules];
+	}
 	_exportView = [[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 780, 1000) configuration:configuration];
 	_exportDelegate = [NppPreviewNavigator new];
 	_exportDelegate.owner = self;
