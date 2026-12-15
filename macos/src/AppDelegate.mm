@@ -7592,6 +7592,7 @@ static NSString *NppMenuSymbol(NSString *title) {
 	_statusFields = ranges;
 	_status.attributedStringValue = line_;
 	[self syncEncodingChecks:[self menuIdentified:@"Encoding"] document:document];
+	NppSyncEOLMenu([self menuIdentified:@"Line Endings"], document.eolMode, @selector(chooseEOL:));
 }
 
 // Which status field is under a point in the status bar, measured on the drawn text.

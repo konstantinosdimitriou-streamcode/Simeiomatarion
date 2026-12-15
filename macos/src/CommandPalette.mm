@@ -366,3 +366,10 @@ void NppConfigureQuickOpenField(NSSearchField *field) {
 	field.sendsWholeSearchString = YES;
 }
 
+void NppSyncEOLMenu(NSMenu *menu, NSInteger eolMode, SEL action) {
+	for (NSMenuItem *item in menu.itemArray) {
+		if (item.action == action) {
+			item.state = item.tag == eolMode ? NSControlStateValueOn : NSControlStateValueOff;
+		}
+	}
+}

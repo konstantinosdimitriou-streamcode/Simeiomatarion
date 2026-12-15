@@ -26,3 +26,6 @@ NppQuickOpenKey NppQuickOpenKeyForCommand(SEL command);
 // no action (an NSSearchField sends its action while you type), Return is handled as a key command.
 void NppConfigureQuickOpenField(NSSearchField *field);
 
+// Ticks the item of a line-endings menu whose tag is eolMode (SC_EOL_CRLF, SC_EOL_CR, SC_EOL_LF)
+// and clears the others. Only items with the given action are touched.
+void NppSyncEOLMenu(NSMenu *menu, NSInteger eolMode, SEL action);

@@ -787,6 +787,26 @@ static void TestQuickOpenKeys(void) {
 	Expect(![field sendAction:field.action to:field.target], "quick open: a pause in typing opens nothing");
 }
 
+static void TestEOLMenuTicks(void) {
+	SEL choose = NSSelectorFromString(@"chooseEOL:");
+	NSMenu *menu = [NSMenu new];
+	for (NSInteger index = 0; index < 3; index++) {
+		NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:@[@"Windows (CRLF)", @"Classic Mac (CR)", @"Unix (LF)"][index] action:choose keyEquivalent:@""];
+		item.tag = index;
+		[menu addItem:item];
+	}
+	NSMenuItem *other = [[NSMenuItem alloc] initWithTitle:@"Other" action:@selector(selectAll:) keyEquivalent:@""];
+	other.state = NSControlStateValueOn;
+	[menu addItem:other];
+	NppSyncEOLMenu(menu, SC_EOL_CRLF, choose);
+	Expect([menu itemAtIndex:0].state == NSControlStateValueOn && [menu itemAtIndex:1].state == NSControlStateValueOff && [menu itemAtIndex:2].state == NSControlStateValueOff, "line endings menu ticks CRLF");
+	Expect(other.state == NSControlStateValueOn, "line endings sync leaves other items alone");
+	NppSyncEOLMenu(menu, SC_EOL_LF, choose);
+	Expect([menu itemAtIndex:0].state == NSControlStateValueOff && [menu itemAtIndex:2].state == NSControlStateValueOn, "line endings menu moves the tick to LF");
+	NSMenu *popup = [menu copy];
+	Expect([popup itemAtIndex:2].state == NSControlStateValueOn && [popup itemAtIndex:0].state == NSControlStateValueOff, "status bar copy of the line endings menu keeps the tick");
+}
+
 int main(int argc, const char *argv[]) {
 	@autoreleasepool {
 		NSApplication *application = [NSApplication sharedApplication];
@@ -812,6 +832,7 @@ int main(int argc, const char *argv[]) {
 		TestAdaptivePage();
 		TestRemoteContentBlocking();
 		TestQuickOpenKeys();
+		TestEOLMenuTicks();
 		if (argc > 1) {
 			TestLanguages(@(argv[1]));
 			TestJSONStyle(@(argv[1]));
