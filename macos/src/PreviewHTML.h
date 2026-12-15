@@ -36,6 +36,10 @@ NSString *NppPreviewAdaptivePage(NSString *text, NppPreviewKind kind);
 // The narrowest folder WebKit may read for a page written to pageFile whose
 // pictures and links resolve against base (the document's folder, or nil):
 // the deepest folder holding both, or the page's own folder without a base.
+// The temporary folder with symbolic links resolved (/var → /private/var). Pages
+// must be written here: WebKit compares the page's path with the folder it may
+// read as text, so a /var page under /private access is refused after the first load.
+NSURL *NppPreviewTemporaryFolder(void);
 NSURL *NppPreviewReadAccessURL(NSURL *pageFile, NSURL *base);
 
 // Delimited text (CSV or TSV) to an HTML table. A CSV's separator (comma,

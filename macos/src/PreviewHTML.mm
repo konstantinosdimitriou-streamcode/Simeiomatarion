@@ -1373,6 +1373,11 @@ static NSString *NppJSONChildPath(NSString *parent, NSString *name, NSUInteger i
 	return [parent stringByAppendingString:literal];
 }
 
+// Where a value's trailing comma goes. The enclosing object or array replaces it
+// with a comma or with nothing once it knows whether another value follows.
+static NSString *const kNppJSONComma = @"<!--npp-comma-->";
+static NSString *NppJSONTreeHTML(NSString *json);
+
 static void NppJSONValue(NppJSONReader *reader, NSString *keyHTML, NSString *path, NSUInteger depth, NSMutableString *out) {
 	if (reader->error) {
 		return;
@@ -1401,7 +1406,7 @@ static void NppJSONValue(NppJSONReader *reader, NSString *keyHTML, NSString *pat
 		NppJSONSkip(reader);
 		if (reader->index < reader->length && reader->text[reader->index] == close) {
 			reader->index++;
-			[out appendFormat:@"<div class=\"leaf\"%@>%@<span class=\"jc\">%@</span></div>\n", lineAttribute, keyHTML, object ? @"{}" : @"[]"];
+			[out appendFormat:@"<div class=\"leaf\"%@>%@<span class=\"jc\">%@</span>%@</div>\n", lineAttribute, keyHTML, object ? @"{}" : @"[]", kNppJSONComma];
 			return;
 		}
 		while (!reader->error) {
@@ -1426,6 +1431,7 @@ static void NppJSONValue(NppJSONReader *reader, NSString *keyHTML, NSString *pat
 				childPath = NppJSONChildPath(path, nil, count, NO);
 				childKey = [NSString stringWithFormat:@"<span class=\"ji\" data-path=\"%@\" title=\"Double-click to copy the path\">%lu</span>: ", NppEscape(childPath), (unsigned long)count];
 			}
+			NSUInteger childStart = children.length;
 			NppJSONValue(reader, childKey, childPath, depth + 1, children);
 			count++;
 			NppJSONSkip(reader);
@@ -1434,6 +1440,7 @@ static void NppJSONValue(NppJSONReader *reader, NSString *keyHTML, NSString *pat
 				return;
 			}
 			unichar next = reader->text[reader->index++];
+			[children replaceOccurrencesOfString:kNppJSONComma withString:(next == ',' ? @"<span class=\"jp\">,</span>" : @"") options:0 range:NSMakeRange(childStart, children.length - childStart)];
 			if (next == close) {
 				break;
 			}
@@ -1444,7 +1451,9 @@ static void NppJSONValue(NppJSONReader *reader, NSString *keyHTML, NSString *pat
 			}
 		}
 		NSString *summary = object ? [NSString stringWithFormat:@"{ %lu %@ }", (unsigned long)count, count == 1 ? @"key" : @"keys"] : [NSString stringWithFormat:@"[ %lu %@ ]", (unsigned long)count, count == 1 ? @"item" : @"items"];
-		[out appendFormat:@"<details%@%@><summary>%@<span class=\"jc\">%@</span></summary><div class=\"kids\">\n%@</div></details>\n", depth < 2 ? @" open" : @"", lineAttribute, keyHTML, summary, children];
+		// Open: the opening bracket, the members, the closing bracket on its own line,
+		// as in the file. Collapsed: a one-line summary.
+		[out appendFormat:@"<details%@%@><summary>%@<span class=\"jo\">%@</span><span class=\"jc\">%@</span>%@</summary><div class=\"kids\">\n%@</div><div class=\"jclose\">%@%@</div></details>\n", depth < 2 ? @" open" : @"", lineAttribute, keyHTML, object ? @"{" : @"[", summary, kNppJSONComma, children, object ? @"}" : @"]", kNppJSONComma];
 		return;
 	}
 	NSString *leaf = nil;
@@ -1488,10 +1497,14 @@ static void NppJSONValue(NppJSONReader *reader, NSString *keyHTML, NSString *pat
 			return;
 		}
 	}
-	[out appendFormat:@"<div class=\"leaf\"%@>%@<span class=\"%@\">%@</span></div>\n", lineAttribute, keyHTML, cls, leaf];
+	[out appendFormat:@"<div class=\"leaf\"%@>%@<span class=\"%@\">%@</span>%@</div>\n", lineAttribute, keyHTML, cls, leaf, kNppJSONComma];
 }
 
 NSString *NppJSONHTML(NSString *json) {
+	return [NppJSONTreeHTML(json) stringByReplacingOccurrencesOfString:kNppJSONComma withString:@""];
+}
+
+static NSString *NppJSONTreeHTML(NSString *json) {
 	NSString *source = json ?: @"";
 	NSUInteger length = source.length;
 	unichar *buffer = (unichar *)malloc(sizeof(unichar) * MAX((NSUInteger)1, length));
@@ -1620,6 +1633,8 @@ static NSString *NppPreviewStyle(BOOL dark) {
 		".json summary::-webkit-details-marker{display:none}"
 		".json summary:before{content:'\\25B8';display:inline-block;width:1.1em;color:var(--muted)}"
 		".json details[open]>summary:before{content:'\\25BE'}"
+		".json details[open]>summary>.jc,.json details[open]>summary>.jp{display:none}.json details:not([open])>summary>.jo{display:none}"
+		".json .jclose{padding-left:1.1em}.jp{color:var(--muted)}"
 		".json .kids{padding-left:1.4em;border-left:1px solid var(--border);margin-left:.35em}"
 		".json .leaf{padding-left:1.1em}"
 		".ji{color:var(--muted)}.jc{color:var(--muted)}"
@@ -1648,6 +1663,10 @@ static NSString *NppResolvedFolder(NSString *path) {
 		}
 	}
 	return path.stringByStandardizingPath;
+}
+
+NSURL *NppPreviewTemporaryFolder(void) {
+	return [NSURL fileURLWithPath:NppResolvedFolder(NSTemporaryDirectory()) isDirectory:YES];
 }
 
 NSURL *NppPreviewReadAccessURL(NSURL *pageFile, NSURL *base) {
