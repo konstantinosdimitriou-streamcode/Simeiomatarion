@@ -807,6 +807,18 @@ static void TestEOLMenuTicks(void) {
 	Expect([popup itemAtIndex:2].state == NSControlStateValueOn && [popup itemAtIndex:0].state == NSControlStateValueOff, "status bar copy of the line endings menu keeps the tick");
 }
 
+static void TestGreekLabels(void) {
+	NppSetUILanguage(@"el");
+	NSArray<NSString *> *labels = @[@"Tools", @"Tabs", @"Open Quickly", @"Open Recent", @"Sessions", @"Line Operations", @"Character sets", @"Don't Save", @"Clipboard History", @"Snippets", @"User Languages", @"No results", @"Find All"];
+	for (NSString *label in labels) {
+		NSString *greek = NppL(label);
+		Expect(greek.length > 0 && ![greek isEqualToString:label], [[@"Greek label for " stringByAppendingString:label] UTF8String]);
+	}
+	Expect([[NSString stringWithFormat:@"%@: %d", NppL(@"Tabs"), 4] isEqualToString:@"Στηλοθέτες: 4"], "Greek status bar indentation reads Στηλοθέτες: 4");
+	NppSetUILanguage(@"en");
+	Expect([NppL(@"Open Recent") isEqualToString:@"Open Recent"] && [NppL(@"Tabs") isEqualToString:@"Tabs"], "English labels stay English");
+}
+
 int main(int argc, const char *argv[]) {
 	@autoreleasepool {
 		NSApplication *application = [NSApplication sharedApplication];
@@ -833,6 +845,7 @@ int main(int argc, const char *argv[]) {
 		TestRemoteContentBlocking();
 		TestQuickOpenKeys();
 		TestEOLMenuTicks();
+		TestGreekLabels();
 		if (argc > 1) {
 			TestLanguages(@(argv[1]));
 			TestJSONStyle(@(argv[1]));

@@ -2861,7 +2861,7 @@ static BOOL NppFrameFromArray(id value, NSRect *frame) {
 	_tabStrip.hidden = YES;
 	_hits = [NSMutableArray array];
 	_resultsPanel = [self buildResultsPanel];
-	_status = [NSTextField labelWithString:@"Ready"];
+	_status = [NSTextField labelWithString:NppL(@"Ready")];
 	NppStatusCell *statusCell = [[NppStatusCell alloc] initTextCell:@"Ready"];
 	statusCell.editable = NO;
 	statusCell.selectable = NO;
@@ -2883,7 +2883,7 @@ static BOOL NppFrameFromArray(id value, NSRect *frame) {
 	_findField.delegate = (id<NSTextFieldDelegate>)self;
 	_findField.tag = 1;
 	_replaceField = [[NSTextField alloc] initWithFrame:NSZeroRect];
-	_replaceField.placeholderString = @"Replace";
+	_replaceField.placeholderString = NppL(@"Replace");
 	_replaceField.delegate = (id<NSTextFieldDelegate>)self;
 	_replaceField.tag = 2;
 	NppChromeView *find = [[NppChromeView alloc] initWithFrame:NSMakeRect(0, 0, 460, 48)];
@@ -3301,7 +3301,7 @@ static BOOL NppFrameFromArray(id value, NSRect *frame) {
 			close.target = self;
 			close.action = @selector(closeTabButton:);
 			close.document = document;
-			close.toolTip = @"Close";
+			close.toolTip = NppL(@"Close");
 			chip.clipsToBounds = YES;
 			[chip addSubview:button];
 			[chip addSubview:badge];
@@ -4065,7 +4065,7 @@ static NSString *NppMenuSymbol(NSString *title) {
 	[bar addItem:appItem];
 
 	NSMenu *file = [NSMenu new];
-	file.title = @"File";
+	file.title = NppL(@"File");
 	[file addItem:[self item:@"New" action:@selector(newDocument:) command:@"new"]];
 	if (!SIMEIO_APP_STORE) {
 		// New windows run as a second app instance, which the App Store flavour does not allow.
@@ -4093,7 +4093,7 @@ static NSString *NppMenuSymbol(NSString *title) {
 	[file addItem:[self item:@"Browse Versions…" action:@selector(browseVersions:) command:nil]];
 	[file addItem:[self item:@"Share…" action:@selector(shareDocument:) command:nil]];
 	NSMenu *recent = [NSMenu new];
-	recent.title = @"Open Recent";
+	recent.title = NppL(@"Open Recent");
 	NSArray *paths = [[NSUserDefaults standardUserDefaults] arrayForKey:@"recentFiles"];
 	if (paths.count == 0) {
 		NSMenuItem *none = [[NSMenuItem alloc] initWithTitle:NppL(@"No recent files") action:nil keyEquivalent:@""];
@@ -4109,7 +4109,7 @@ static NSString *NppMenuSymbol(NSString *title) {
 		[self applyMenuIcon:@"doc" toItem:item];
 		[recent addItem:item];
 	}
-	NSMenuItem *recentItem = [[NSMenuItem alloc] initWithTitle:@"Open Recent" action:nil keyEquivalent:@""];
+	NSMenuItem *recentItem = [[NSMenuItem alloc] initWithTitle:NppL(@"Open Recent") action:nil keyEquivalent:@""];
 	recentItem.submenu = recent;
 	[self applyMenuIcon:NppMenuSymbol(@"Open Recent") toItem:recentItem];
 	[file addItem:recentItem];
@@ -4129,14 +4129,14 @@ static NSString *NppMenuSymbol(NSString *title) {
 		[self applyMenuIcon:@"archivebox" toItem:item];
 		[sessions addItem:item];
 	}
-	NSMenuItem *sessionItem = [[NSMenuItem alloc] initWithTitle:@"Sessions" action:nil keyEquivalent:@""];
+	NSMenuItem *sessionItem = [[NSMenuItem alloc] initWithTitle:NppL(@"Sessions") action:nil keyEquivalent:@""];
 	sessionItem.submenu = sessions;
 	[self applyMenuIcon:NppMenuSymbol(@"Sessions") toItem:sessionItem];
 	[file addItem:sessionItem];
 	[self addMenu:file title:@"File" to:bar];
 
 	NSMenu *edit = [NSMenu new];
-	edit.title = @"Edit";
+	edit.title = NppL(@"Edit");
 	[edit addItem:[self item:@"Undo" action:@selector(undo:) command:@"undo"]];
 	[edit addItem:[self item:@"Redo" action:@selector(redo:) command:@"redo"]];
 	[edit addItem:[NSMenuItem separatorItem]];
@@ -4157,14 +4157,14 @@ static NSString *NppMenuSymbol(NSString *title) {
 	[lines addItem:[self actionItem:@"Sort Lines Ascending" action:@"sortAsc"]];
 	[lines addItem:[self actionItem:@"Sort Lines Descending" action:@"sortDesc"]];
 	[lines addItem:[self actionItem:@"Reverse Line Order" action:@"reverse"]];
-	NSMenuItem *lineItem = [[NSMenuItem alloc] initWithTitle:@"Line Operations" action:nil keyEquivalent:@""];
+	NSMenuItem *lineItem = [[NSMenuItem alloc] initWithTitle:NppL(@"Line Operations") action:nil keyEquivalent:@""];
 	lineItem.submenu = lines;
 	[self applyMenuIcon:NppMenuSymbol(@"Line Operations") toItem:lineItem];
 	[edit addItem:lineItem];
 	NSMenu *indent = [NSMenu new];
 	[indent addItem:[self actionItem:@"Increase Line Indent" action:@"indent"]];
 	[indent addItem:[self actionItem:@"Decrease Line Indent" action:@"outdent"]];
-	NSMenuItem *indentItem = [[NSMenuItem alloc] initWithTitle:@"Indent" action:nil keyEquivalent:@""];
+	NSMenuItem *indentItem = [[NSMenuItem alloc] initWithTitle:NppL(@"Indent") action:nil keyEquivalent:@""];
 	indentItem.submenu = indent;
 	[self applyMenuIcon:NppMenuSymbol(@"Indent") toItem:indentItem];
 	[edit addItem:indentItem];
@@ -4172,7 +4172,7 @@ static NSString *NppMenuSymbol(NSString *title) {
 	[convert addItem:[self actionItem:@"UPPERCASE" action:@"upper" command:@"upper"]];
 	[convert addItem:[self actionItem:@"lowercase" action:@"lower" command:@"lower"]];
 	[convert addItem:[self actionItem:@"iNVERT cASE" action:@"invert"]];
-	NSMenuItem *convertItem = [[NSMenuItem alloc] initWithTitle:@"Convert Case to" action:nil keyEquivalent:@""];
+	NSMenuItem *convertItem = [[NSMenuItem alloc] initWithTitle:NppL(@"Convert Case to") action:nil keyEquivalent:@""];
 	convertItem.submenu = convert;
 	[self applyMenuIcon:NppMenuSymbol(@"Convert Case to") toItem:convertItem];
 	[edit addItem:convertItem];
@@ -4240,7 +4240,7 @@ static NSString *NppMenuSymbol(NSString *title) {
 	[bookmarks addItem:[self actionItem:@"Previous Bookmark" action:@"bookmarkPrev" command:@"bookmarkPrev"]];
 	[bookmarks addItem:[self actionItem:@"Clear All Bookmarks" action:@"bookmarkClear"]];
 	[bookmarks addItem:[self actionItem:@"Remove Bookmarked Lines" action:@"bookmarkDelete"]];
-	NSMenuItem *bookmarkItem = [[NSMenuItem alloc] initWithTitle:@"Bookmark" action:nil keyEquivalent:@""];
+	NSMenuItem *bookmarkItem = [[NSMenuItem alloc] initWithTitle:NppL(@"Bookmark") action:nil keyEquivalent:@""];
 	bookmarkItem.submenu = bookmarks;
 	[self applyMenuIcon:NppMenuSymbol(@"Bookmark") toItem:bookmarkItem];
 	[search addItem:bookmarkItem];
@@ -4349,7 +4349,7 @@ static NSString *NppMenuSymbol(NSString *title) {
 		}
 		[group addItem:item];
 	}
-	NSMenuItem *sets = [[NSMenuItem alloc] initWithTitle:@"Character sets" action:nil keyEquivalent:@""];
+	NSMenuItem *sets = [[NSMenuItem alloc] initWithTitle:NppL(@"Character sets") action:nil keyEquivalent:@""];
 	sets.submenu = characterSets;
 	[self applyMenuIcon:NppMenuSymbol(@"Character sets") toItem:sets];
 	[encoding addItem:sets];
@@ -5672,9 +5672,9 @@ static NSString *NppMenuSymbol(NSString *title) {
 
 - (NSView *)saveAsAccessoryForDocument:(DocumentTab *)document {
 	NSView *accessory = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 460, 68)];
-	NSTextField *typeLabel = [NSTextField labelWithString:@"File type:"];
+	NSTextField *typeLabel = [NSTextField labelWithString:NppL(@"File type:")];
 	typeLabel.frame = NSMakeRect(0, 38, 78, 20);
-	NSTextField *encodingLabel = [NSTextField labelWithString:@"Encoding:"];
+	NSTextField *encodingLabel = [NSTextField labelWithString:NppL(@"Encoding:")];
 	encodingLabel.frame = NSMakeRect(0, 8, 78, 20);
 	NSPopUpButton *types = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(82, 34, 370, 26) pullsDown:NO];
 	types.tag = 701;
@@ -5686,7 +5686,7 @@ static NSString *NppMenuSymbol(NSString *title) {
 		[encodings selectItemWithTag:kEncodingUTF8];
 	}
 
-	NSMenuItem *allFiles = [[NSMenuItem alloc] initWithTitle:@"All files (*.*)" action:nil keyEquivalent:@""];
+	NSMenuItem *allFiles = [[NSMenuItem alloc] initWithTitle:NppL(@"All files (*.*)") action:nil keyEquivalent:@""];
 	[types.menu addItem:allFiles];
 	NSString *currentExtension = document.displayName.pathExtension.lowercaseString;
 	NSMenuItem *matchingType = allFiles;
@@ -5823,12 +5823,12 @@ static NSString *NppMenuSymbol(NSString *title) {
 	NSString *list = [lines componentsJoinedByString:@"\n"];
 	alert.informativeText = [list stringByAppendingString:@"\n\nYou can turn off these prompts in Preferences."];
 	if (dirty.count > 0) {
-		[alert addButtonWithTitle:@"Save"];
-		[alert addButtonWithTitle:@"Don't Save"];
-		[alert addButtonWithTitle:@"Cancel"];
+		[alert addButtonWithTitle:NppL(@"Save")];
+		[alert addButtonWithTitle:NppL(@"Don't Save")];
+		[alert addButtonWithTitle:NppL(@"Cancel")];
 	} else {
-		[alert addButtonWithTitle:@"Close"];
-		[alert addButtonWithTitle:@"Cancel"];
+		[alert addButtonWithTitle:NppL(@"Close")];
+		[alert addButtonWithTitle:NppL(@"Cancel")];
 	}
 	NSModalResponse response = [alert runModal];
 	if (dirty.count == 0) {
@@ -6015,12 +6015,12 @@ static NSString *NppMenuSymbol(NSString *title) {
 		return;
 	}
 	NSAlert *alert = [NSAlert new];
-	alert.messageText = @"Column Editor";
-	alert.informativeText = @"Inserts this text at the start of each selected line. With no selection, the current line is used.";
+	alert.messageText = NppL(@"Column Editor");
+	alert.informativeText = NppL(@"Inserts this text at the start of each selected line. With no selection, the current line is used.");
 	NSTextField *field = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, 240, 24)];
 	alert.accessoryView = field;
-	[alert addButtonWithTitle:@"Insert"];
-	[alert addButtonWithTitle:@"Cancel"];
+	[alert addButtonWithTitle:NppL(@"Insert")];
+	[alert addButtonWithTitle:NppL(@"Cancel")];
 	if ([alert runModal] == NSAlertFirstButtonReturn) {
 		NppPrefixSelectedLines(document.editor, field.stringValue);
 	}
@@ -6388,10 +6388,10 @@ static NSString *NppMenuSymbol(NSString *title) {
 	}
 	NSString *replacement = _filesReplace.stringValue ?: @"";
 	NSAlert *confirm = [NSAlert new];
-	confirm.messageText = @"Replace in Files";
+	confirm.messageText = NppL(@"Replace in Files");
 	confirm.informativeText = [NSString stringWithFormat:@"Replace \"%@\" with \"%@\" under %@?", query, replacement, directory];
-	[confirm addButtonWithTitle:@"Replace"];
-	[confirm addButtonWithTitle:@"Cancel"];
+	[confirm addButtonWithTitle:NppL(@"Replace")];
+	[confirm addButtonWithTitle:NppL(@"Cancel")];
 	if ([confirm runModal] != NSAlertFirstButtonReturn) {
 		return;
 	}
@@ -6845,11 +6845,11 @@ static NSString *NppMenuSymbol(NSString *title) {
 		return;
 	}
 	NSAlert *alert = [NSAlert new];
-	alert.messageText = @"Go to line";
+	alert.messageText = NppL(@"Go to line");
 	NSTextField *field = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, 180, 24)];
 	alert.accessoryView = field;
-	[alert addButtonWithTitle:@"Go"];
-	[alert addButtonWithTitle:@"Cancel"];
+	[alert addButtonWithTitle:NppL(@"Go")];
+	[alert addButtonWithTitle:NppL(@"Cancel")];
 	if ([alert runModal] != NSAlertFirstButtonReturn) {
 		return;
 	}
@@ -7367,12 +7367,12 @@ static NSString *NppMenuSymbol(NSString *title) {
 		return;
 	}
 	NSAlert *alert = [NSAlert new];
-	alert.messageText = @"Save Current Macro";
+	alert.messageText = NppL(@"Save Current Macro");
 	NSTextField *field = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, 220, 24)];
 	field.stringValue = @"Macro";
 	alert.accessoryView = field;
-	[alert addButtonWithTitle:@"Save"];
-	[alert addButtonWithTitle:@"Cancel"];
+	[alert addButtonWithTitle:NppL(@"Save")];
+	[alert addButtonWithTitle:NppL(@"Cancel")];
 	if ([alert runModal] != NSAlertFirstButtonReturn || field.stringValue.length == 0) {
 		return;
 	}
@@ -7396,12 +7396,12 @@ static NSString *NppMenuSymbol(NSString *title) {
 		return;
 	}
 	NSAlert *alert = [NSAlert new];
-	alert.messageText = @"Run a Macro Multiple Times";
+	alert.messageText = NppL(@"Run a Macro Multiple Times");
 	NSTextField *field = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, 80, 24)];
 	field.stringValue = @"1";
 	alert.accessoryView = field;
-	[alert addButtonWithTitle:@"Run"];
-	[alert addButtonWithTitle:@"Cancel"];
+	[alert addButtonWithTitle:NppL(@"Run")];
+	[alert addButtonWithTitle:NppL(@"Cancel")];
 	if ([alert runModal] != NSAlertFirstButtonReturn) {
 		return;
 	}
@@ -8463,21 +8463,21 @@ static NSString *const kSourceURL = @"https://github.com/konstantinosdimitriou-s
 	(void)sender;
 	if (!_quickOpenPanel) {
 		_quickOpenPanel = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 560, 360) styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable backing:NSBackingStoreBuffered defer:NO];
-		_quickOpenPanel.title = @"Open Quickly";
+		_quickOpenPanel.title = NppL(@"Open Quickly");
 		_quickOpenPanel.releasedWhenClosed = NO;
 		NSView *content = _quickOpenPanel.contentView;
 		_quickOpenField = [[NSSearchField alloc] initWithFrame:NSMakeRect(16, 320, 528, 28)];
-		_quickOpenField.placeholderString = @"Type a file or tab name";
+		_quickOpenField.placeholderString = NppL(@"Type a file or tab name");
 		NppConfigureQuickOpenField(_quickOpenField);
 		_quickOpenField.delegate = (id<NSSearchFieldDelegate>)self;
 		NSScrollView *scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(16, 16, 528, 292)];
 		scroll.hasVerticalScroller = YES;
 		_quickOpenTable = [[NSTableView alloc] initWithFrame:NSMakeRect(0, 0, 528, 292)];
 		NSTableColumn *name = [[NSTableColumn alloc] initWithIdentifier:@"name"];
-		name.title = @"Name";
+		name.title = NppL(@"Name");
 		name.width = 180;
 		NSTableColumn *where = [[NSTableColumn alloc] initWithIdentifier:@"where"];
-		where.title = @"Where";
+		where.title = NppL(@"Where");
 		where.width = 320;
 		[_quickOpenTable addTableColumn:name];
 		[_quickOpenTable addTableColumn:where];
@@ -8675,7 +8675,7 @@ static NSString *const kSourceURL = @"https://github.com/konstantinosdimitriou-s
 	NSTextField *path = [[NSTextField alloc] initWithFrame:NSMakeRect(8, 0, 260, 22)];
 	path.tag = 2;
 	path.bezelStyle = NSTextFieldRoundedBezel;
-	path.placeholderString = @"Folder path";
+	path.placeholderString = NppL(@"Folder path");
 	path.font = [NSFont monospacedSystemFontOfSize:11 weight:NSFontWeightRegular];
 	path.textColor = NSColor.secondaryLabelColor;
 	path.lineBreakMode = NSLineBreakByTruncatingHead;
@@ -8686,7 +8686,7 @@ static NSString *const kSourceURL = @"https://github.com/konstantinosdimitriou-s
 	pathCell.truncatesLastVisibleLine = YES;
 	path.target = self;
 	path.action = @selector(commitFolderPath:);
-	path.toolTip = @"Type a folder path and press Return";
+	path.toolTip = NppL(@"Type a folder path and press Return");
 	_folderFindField = [[NSSearchField alloc] initWithFrame:NSMakeRect(8, 0, 260, 22)];
 	_folderFindField.tag = 7;
 	_folderFindField.placeholderString = NppL(@"Find a file");
@@ -8706,7 +8706,7 @@ static NSString *const kSourceURL = @"https://github.com/konstantinosdimitriou-s
 	scroll.identifier = @"npp.folder";
 	_folderOutline = [[NSOutlineView alloc] initWithFrame:NSMakeRect(0, 0, 280, 320)];
 	NSTableColumn *column = [[NSTableColumn alloc] initWithIdentifier:@"name"];
-	column.title = @"Name";
+	column.title = NppL(@"Name");
 	column.width = 250;
 	[_folderOutline addTableColumn:column];
 	_folderOutline.outlineTableColumn = column;
@@ -8736,10 +8736,10 @@ static NSString *const kSourceURL = @"https://github.com/konstantinosdimitriou-s
 	outlineScroll.hidden = YES;
 	_outlineTable = [[NSTableView alloc] initWithFrame:NSMakeRect(0, 0, 280, 320)];
 	NSTableColumn *symbolColumn = [[NSTableColumn alloc] initWithIdentifier:@"name"];
-	symbolColumn.title = @"Symbol";
+	symbolColumn.title = NppL(@"Symbol");
 	symbolColumn.width = 190;
 	NSTableColumn *lineColumn = [[NSTableColumn alloc] initWithIdentifier:@"line"];
-	lineColumn.title = @"Line";
+	lineColumn.title = NppL(@"Line");
 	lineColumn.width = 48;
 	[_outlineTable addTableColumn:symbolColumn];
 	[_outlineTable addTableColumn:lineColumn];
@@ -8880,12 +8880,12 @@ static NSString *const kSourceURL = @"https://github.com/konstantinosdimitriou-s
 	(void)sender;
 	if (_settings.confirmClose) {
 		NSAlert *alert = [NSAlert new];
-		alert.messageText = @"Hide the folder?";
+		alert.messageText = NppL(@"Hide the folder?");
 		alert.informativeText = _folderRoot.length
 			? [_folderRoot stringByAppendingString:@"\n\nYou can turn off these prompts in Preferences."]
 			: @"You can turn off these prompts in Preferences.";
-		[alert addButtonWithTitle:@"Hide"];
-		[alert addButtonWithTitle:@"Cancel"];
+		[alert addButtonWithTitle:NppL(@"Hide")];
+		[alert addButtonWithTitle:NppL(@"Cancel")];
 		if ([alert runModal] != NSAlertFirstButtonReturn) {
 			return;
 		}
@@ -9657,18 +9657,18 @@ static NSArray<NSDictionary *> *NppCollectFolderMatches(NSString *root, NSString
 			document.missingOnDiskNoted = YES;
 			_showingReloadPrompt = YES;
 			NSAlert *alert = [NSAlert new];
-			alert.messageText = @"The file doesn't exist anymore.";
+			alert.messageText = NppL(@"The file doesn't exist anymore.");
 			BOOL unsaved = document.dirty;
 			alert.informativeText = unsaved
 				? [NSString stringWithFormat:@"%@\n\nIt has changes that were never saved. Keep it in the editor, save it somewhere else, or close it and lose the changes?", document.path]
 				: [NSString stringWithFormat:@"%@\n\nKeep this file in the editor?", document.path];
-			[alert addButtonWithTitle:@"Keep"];
+			[alert addButtonWithTitle:NppL(@"Keep")];
 			if (unsaved) {
-				[alert addButtonWithTitle:@"Save As…"];
-				[alert addButtonWithTitle:@"Close and Discard"];
+				[alert addButtonWithTitle:NppL(@"Save As…")];
+				[alert addButtonWithTitle:NppL(@"Close and Discard")];
 				alert.buttons.lastObject.hasDestructiveAction = YES;
 			} else {
-				[alert addButtonWithTitle:@"Close"];
+				[alert addButtonWithTitle:NppL(@"Close")];
 			}
 			NSModalResponse response = [alert runModal];
 			_showingReloadPrompt = NO;
@@ -9695,12 +9695,12 @@ static NSArray<NSDictionary *> *NppCollectFolderMatches(NSString *root, NSString
 		_showingReloadPrompt = YES;
 		[_tabs selectTabViewItem:[self itemForDocument:document]];
 		NSAlert *alert = [NSAlert new];
-		alert.messageText = @"This file has been modified by another program.";
+		alert.messageText = NppL(@"This file has been modified by another program.");
 		alert.informativeText = document.dirty
 			? [NSString stringWithFormat:@"%@\n\nReload it and lose the changes made in Simeiomatarion?", document.path]
 			: [NSString stringWithFormat:@"%@\n\nReload it?", document.path];
-		[alert addButtonWithTitle:@"Reload"];
-		[alert addButtonWithTitle:document.dirty ? @"Keep my changes" : @"Keep"];
+		[alert addButtonWithTitle:NppL(@"Reload")];
+		[alert addButtonWithTitle:NppL(document.dirty ? @"Keep my changes" : @"Keep")];
 		NSModalResponse response = [alert runModal];
 		_showingReloadPrompt = NO;
 		if (response == NSAlertFirstButtonReturn) {
@@ -9724,10 +9724,10 @@ static NSArray<NSDictionary *> *NppCollectFolderMatches(NSString *root, NSString
 		return NO;
 	}
 	NSAlert *alert = [NSAlert new];
-	alert.messageText = @"Recover unsaved Simeiomatarion documents?";
+	alert.messageText = NppL(@"Recover unsaved Simeiomatarion documents?");
 	alert.informativeText = [NSString stringWithFormat:@"%lu recovery file(s) were found.", (unsigned long)metas.count];
-	[alert addButtonWithTitle:@"Recover"];
-	[alert addButtonWithTitle:@"Discard"];
+	[alert addButtonWithTitle:NppL(@"Recover")];
+	[alert addButtonWithTitle:NppL(@"Discard")];
 	if ([alert runModal] != NSAlertFirstButtonReturn) {
 		[[NSFileManager defaultManager] removeItemAtURL:directory error:nil];
 		return NO;
@@ -10165,12 +10165,12 @@ static NSArray<NSDictionary *> *NppCollectFolderMatches(NSString *root, NSString
 - (void)saveNamedSession:(id)sender {
 	(void)sender;
 	NSAlert *alert = [NSAlert new];
-	alert.messageText = @"Save Session";
+	alert.messageText = NppL(@"Save Session");
 	NSTextField *field = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, 240, 24)];
-	field.placeholderString = @"Name";
+	field.placeholderString = NppL(@"Name");
 	alert.accessoryView = field;
-	[alert addButtonWithTitle:@"Save"];
-	[alert addButtonWithTitle:@"Cancel"];
+	[alert addButtonWithTitle:NppL(@"Save")];
+	[alert addButtonWithTitle:NppL(@"Cancel")];
 	if ([alert runModal] != NSAlertFirstButtonReturn) {
 		return;
 	}
@@ -11577,14 +11577,14 @@ static NSString *const kNppViewModeNames[] = {@"editor", @"split", @"preview"};
 	(void)sender;
 	if (!_clipboardWindow) {
 		_clipboardWindow = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 420, 320) styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskResizable backing:NSBackingStoreBuffered defer:NO];
-		_clipboardWindow.title = @"Clipboard History";
+		_clipboardWindow.title = NppL(@"Clipboard History");
 		_clipboardWindow.releasedWhenClosed = NO;
 		NSScrollView *scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(0, 0, 420, 320)];
 		scroll.hasVerticalScroller = YES;
 		scroll.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
 		_clipboardTable = [[NSTableView alloc] initWithFrame:NSZeroRect];
 		NSTableColumn *column = [[NSTableColumn alloc] initWithIdentifier:@"text"];
-		column.title = @"Copied text";
+		column.title = NppL(@"Copied text");
 		column.width = 380;
 		[_clipboardTable addTableColumn:column];
 		_clipboardTable.dataSource = self;
@@ -11615,7 +11615,7 @@ static NSString *const kNppViewModeNames[] = {@"editor", @"split", @"preview"};
 	(void)sender;
 	if (!_snippetWindow) {
 		_snippetWindow = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 520, 360) styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskResizable backing:NSBackingStoreBuffered defer:NO];
-		_snippetWindow.title = @"Snippets";
+		_snippetWindow.title = NppL(@"Snippets");
 		_snippetWindow.releasedWhenClosed = NO;
 		NSScrollView *scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(12, 52, 496, 280)];
 		scroll.hasVerticalScroller = YES;
@@ -11681,7 +11681,7 @@ static NSString *const kNppViewModeNames[] = {@"editor", @"split", @"preview"};
 	(void)sender;
 	if (!_languageWindow) {
 		_languageWindow = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 640, 360) styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskResizable backing:NSBackingStoreBuffered defer:NO];
-		_languageWindow.title = @"User Languages";
+		_languageWindow.title = NppL(@"User Languages");
 		_languageWindow.releasedWhenClosed = NO;
 		NSScrollView *scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(12, 52, 616, 280)];
 		scroll.hasVerticalScroller = YES;
