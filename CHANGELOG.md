@@ -29,6 +29,9 @@ The app version lives in [`VERSION`](VERSION) and the build number in [`BUILD_NU
 
 - Greek text in Windows-1253 files opens as Greek instead of Windows-1252.
 - The preview could stay blank or show the previous file after the first load.
+- Open Quickly no longer opens the first match when you pause typing; Return or a double-click opens it.
+- The line endings menu ticks the current line ending.
+- The remaining menus, windows and prompts are translated into Greek.
 
 ## [1.1.0] - 2026-12-14
 
