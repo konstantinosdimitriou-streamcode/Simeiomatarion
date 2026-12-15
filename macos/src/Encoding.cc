@@ -296,6 +296,51 @@ int DetectEOL(const std::string &utf8) {
 	return 2;
 }
 
+// Greek text saved as Windows-1253 (the Greek Windows code page) is not valid UTF-8 and
+// would otherwise open as Windows-1252, where its letters turn into accented Latin
+// (Καλημέρα → Êáëçìİñá). Greek letters sit at 0xB8–0xFE and come in whole words,
+// while Western text uses those bytes for single accented letters between ASCII ones.
+static bool LooksLikeWindows1253(const uint8_t *data, size_t length) {
+	size_t greek = 0;
+	size_t inRuns = 0;
+	size_t runs = 0;
+	size_t run = 0;
+	auto endRun = [&]() {
+		if (run > 0) {
+			runs++;
+			if (run >= 2) {
+				inRuns += run;
+			}
+		}
+		run = 0;
+	};
+	for (size_t index = 0; index < length; index++) {
+		uint8_t byte = data[index];
+		switch (byte) {
+			// Bytes Windows-1253 leaves undefined: this is not Greek text.
+			case 0x81: case 0x88: case 0x8A: case 0x8C: case 0x8D: case 0x8E: case 0x8F:
+			case 0x90: case 0x98: case 0x9A: case 0x9C: case 0x9D: case 0x9E: case 0x9F:
+			case 0xAA: case 0xD2: case 0xFF:
+				return false;
+			default:
+				break;
+		}
+		bool letter = (byte >= 0xB8 && byte <= 0xBA) || byte == 0xBC || (byte >= 0xBE && byte <= 0xFE);
+		if (letter) {
+			greek++;
+			run++;
+		} else {
+			endRun();
+		}
+	}
+	endRun();
+	if (greek < 4 || runs == 0) {
+		return false;
+	}
+	// Most Greek letters are in words of two or more, and words average three or more letters.
+	return inRuns * 10 >= greek * 8 && greek >= runs * 3;
+}
+
 DecodedBuffer DecodeBuffer(const uint8_t *data, size_t length) {
 	DecodedBuffer decoded;
 	decoded.encoding = kEncodingUTF8;
@@ -340,9 +385,17 @@ DecodedBuffer DecodeBuffer(const uint8_t *data, size_t length) {
 		return decoded;
 	}
 
-	decoded.encoding = kEncodingWindows1252;
 	std::string converted;
 	std::string error;
+	int greek = NppEncodingIdNamed("Windows-1253");
+	if (greek > 0 && LooksLikeWindows1253(data, length) && ConvertWithIconv("UTF-8", "CP1253", reinterpret_cast<const char *>(data), length, &converted, &error)) {
+		decoded.encoding = static_cast<NppTextEncoding>(greek);
+		decoded.utf8 = std::move(converted);
+		decoded.eolMode = DetectEOL(decoded.utf8);
+		return decoded;
+	}
+	converted.clear();
+	decoded.encoding = kEncodingWindows1252;
 	if (ConvertWithIconv("UTF-8", "CP1252", reinterpret_cast<const char *>(data), length, &converted, &error)) {
 		decoded.utf8 = std::move(converted);
 	} else {

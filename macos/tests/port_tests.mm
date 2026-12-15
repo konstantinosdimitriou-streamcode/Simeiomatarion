@@ -65,6 +65,16 @@ static void TestEncoding(void) {
 	Expect(decoded.encoding == kEncodingWindows1252, "windows-1252 fallback");
 	Expect(decoded.utf8.size() > 0, "windows-1252 produced text");
 
+	// "Καλημέρα κόσμε" saved as Windows-1253 opens as Greek, not as Windows-1252.
+	const uint8_t greek1253[] = {0xCA, 0xE1, 0xEB, 0xE7, 0xEC, 0xDD, 0xF1, 0xE1, ' ', 0xEA, 0xFC, 0xF3, 0xEC, 0xE5};
+	decoded = DecodeBuffer(greek1253, sizeof greek1253);
+	Expect(decoded.encoding == NppEncodingIdNamed("Windows-1253"), "windows-1253 detected");
+	Expect(decoded.utf8 == "\xCE\x9A\xCE\xB1\xCE\xBB\xCE\xB7\xCE\xBC\xCE\xAD\xCF\x81\xCE\xB1 \xCE\xBA\xCF\x8C\xCF\x83\xCE\xBC\xCE\xB5", "windows-1253 decoded to greek");
+	// Western text with single accented letters stays Windows-1252: "café résumé".
+	const uint8_t western[] = {'c', 'a', 'f', 0xE9, ' ', 'r', 0xE9, 's', 'u', 'm', 0xE9};
+	decoded = DecodeBuffer(western, sizeof western);
+	Expect(decoded.encoding == kEncodingWindows1252, "western text stays windows-1252");
+
 	std::string encoded;
 	std::string error;
 	Expect(EncodeBuffer("hi", kEncodingUTF8BOM, &encoded, &error) && encoded.size() == 5 && (unsigned char)encoded[0] == 0xEF, "utf-8 bom roundtrip");
