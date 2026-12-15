@@ -8,6 +8,28 @@ The app version lives in [`VERSION`](VERSION) and the build number in [`BUILD_NU
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-15
+
+### Added
+
+- A modern window layout: one-row toolbar (New, Open, Save, Undo, Redo, a Search in files field and a Tools menu), flat tabs with file-type icons, a breadcrumb under the tabs, Find floating over the editor with a match count, and a text minimap that can be switched off.
+- Folder sidebar: shows the full folder path and has a right-click menu (open, open to the side, new file or folder, find in folder, reveal, copy path, rename, duplicate, move to Trash).
+- Status bar menus: Ln/Col opens Go to Line; encoding, line endings, language and indentation open their menus. Indentation (tabs or 2/3/4/8 spaces) is detected per file.
+- Open Quickly searches every file under the sidebar folder with fuzzy matching, along with open tabs and recent files.
+- A redesigned Find in Files panel with Aa / ab / .* toggles, Find All, Replace All and results that show the file, folder, line and highlighted match.
+- A draggable divider between the editor and the preview (double-click for equal halves; View menu choices; remembered).
+- Default App for File Types… chooses which kinds of text file open in Simeiomatarion.
+
+### Changed
+
+- Dropping a tab on another pane moves it there instead of swapping panes.
+- The JSON preview shows the whole document, brackets and commas included.
+
+### Fixed
+
+- Greek text in Windows-1253 files opens as Greek instead of Windows-1252.
+- The preview could stay blank or show the previous file after the first load.
+
 ## [1.1.0] - 2026-12-14
 
 ### Added
