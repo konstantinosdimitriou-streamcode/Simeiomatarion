@@ -77,6 +77,20 @@ static NSString *AdjustedColor(NSString *hex, BOOL dark) {
 	if (!entries && [language isEqualToString:@"phpscript"]) {
 		entries = _styles[@"php"];
 	}
+	if (!entries && [language isEqualToString:@"markdown"]) {
+		// Lexilla SCE_MARKDOWN_* styles; upstream has no stylers entry for them.
+		entries = @[
+			@{@"id": @2, @"fg": @"000000", @"bold": @YES}, @{@"id": @3, @"fg": @"000000", @"bold": @YES},
+			@{@"id": @4, @"fg": @"804000"}, @{@"id": @5, @"fg": @"804000"},
+			@{@"id": @6, @"fg": @"0000C0", @"bold": @YES}, @{@"id": @7, @"fg": @"0000C0", @"bold": @YES},
+			@{@"id": @8, @"fg": @"0000C0", @"bold": @YES}, @{@"id": @9, @"fg": @"0000C0", @"bold": @YES},
+			@{@"id": @10, @"fg": @"0000C0", @"bold": @YES}, @{@"id": @11, @"fg": @"0000C0", @"bold": @YES},
+			@{@"id": @12, @"fg": @"808080"}, @{@"id": @13, @"fg": @"8000FF"}, @{@"id": @14, @"fg": @"8000FF"},
+			@{@"id": @15, @"fg": @"008000"}, @{@"id": @16, @"fg": @"808080"}, @{@"id": @17, @"fg": @"808080"},
+			@{@"id": @18, @"fg": @"0066CC"}, @{@"id": @19, @"fg": @"A31515"}, @{@"id": @20, @"fg": @"A31515"},
+			@{@"id": @21, @"fg": @"A31515"}
+		];
+	}
 	for (NSDictionary *entry in entries) {
 		int style = [entry[@"id"] intValue];
 		[editor setColorProperty:SCI_STYLESETFORE parameter:style fromHTML:AdjustedColor(entry[@"fg"], dark)];

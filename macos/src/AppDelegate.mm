@@ -14,6 +14,10 @@
 #import "SandboxAccess.h"
 #import "OutlineIndex.h"
 #import "PreviewHTML.h"
+#import "CodeHighlighter.h"
+#import "CommandPalette.h"
+#import "DefaultApps.h"
+#import "GitGutter.h"
 #import "Search.h"
 #import "SnippetStore.h"
 #import "TextTools.h"
@@ -132,6 +136,8 @@ static NSString *const NppTabDragType = @"npp.document.tab";
 
 @interface NppTabChip : NSView
 @property (nonatomic, weak) DocumentTab *document;
+@property (nonatomic, assign) BOOL current;
+@property (nonatomic, assign) BOOL activePane;
 @end
 
 @interface NppTabLabel : NSView
@@ -365,15 +371,73 @@ static NSImage *NppFileMarkImage(NSString *key) {
 	return image;
 }
 
+// Line-style file icons for the tabs, the breadcrumb and the folder sidebar.
+static NSImage *NppFileSymbolImage(NSString *name) {
+	static NSMutableDictionary<NSString *, NSImage *> *cache;
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{
+		cache = [NSMutableDictionary dictionary];
+	});
+	NSString *lower = name.lowercaseString ?: @"";
+	NSString *extension = lower.pathExtension;
+	if (extension.length == 0) {
+		extension = lower;
+	}
+	NSImage *cached = cache[extension];
+	if (cached) {
+		return cached == (id)[NSNull null] ? nil : cached;
+	}
+	NSString *symbol = nil;
+	NSColor *tint = nil;
+	if ([@[@"json", @"jsonc", @"json5", @"geojson"] containsObject:extension]) {
+		symbol = @"curlybraces";
+		tint = NSColor.systemBlueColor;
+	} else if ([@[@"ps1", @"psm1", @"sh", @"bash", @"zsh", @"fish", @"bat", @"cmd", @"command"] containsObject:extension]) {
+		symbol = @"apple.terminal";
+		tint = NSColor.secondaryLabelColor;
+	} else if ([@[@"md", @"markdown", @"txt", @"rst", @"log", @"text", @"readme"] containsObject:extension]) {
+		symbol = @"doc.text";
+		tint = NSColor.secondaryLabelColor;
+	} else if ([@[@"csv", @"tsv", @"xlsx", @"xls"] containsObject:extension]) {
+		symbol = @"tablecells";
+		tint = NSColor.systemGreenColor;
+	} else if ([@[@"doc", @"docx", @"rtf"] containsObject:extension]) {
+		symbol = @"doc.richtext";
+		tint = NSColor.systemBlueColor;
+	} else if ([@[@"css", @"scss", @"sass", @"less"] containsObject:extension]) {
+		symbol = @"paintbrush";
+		tint = NSColor.systemPurpleColor;
+	} else if ([@[@"yml", @"yaml", @"toml", @"ini", @"cfg", @"conf", @"properties", @"env", @"plist"] containsObject:extension]) {
+		symbol = @"gearshape";
+		tint = NSColor.secondaryLabelColor;
+	} else {
+		NSString *mark = nil;
+		NSString *kind = nil;
+		NSColor *fill = nil;
+		BOOL darkText = NO;
+		if (NppKnownFileBadge(extension, &mark, &kind, &fill, &darkText)) {
+			symbol = @"chevron.left.forwardslash.chevron.right";
+			tint = fill;
+		}
+	}
+	NSImage *image = symbol ? NppTintedSymbol(symbol, tint) : nil;
+	cache[extension] = image ?: (id)[NSNull null];
+	return image;
+}
+
 static NSImage *NppSidebarFileIcon(NSString *name, NSString *path, BOOL directory) {
 	NSString *extension = name.pathExtension.lowercaseString ?: @"";
 	if (directory && ![extension isEqualToString:@"app"]) {
 		static NSImage *folder;
 		static dispatch_once_t once;
 		dispatch_once(&once, ^{
-			folder = NppTintedSymbol(@"folder.fill", NSColor.systemBlueColor);
+			folder = NppTintedSymbol(@"folder", NSColor.systemBlueColor);
 		});
 		return folder;
+	}
+	NSImage *symbolImage = NppFileSymbolImage(name);
+	if (symbolImage) {
+		return symbolImage;
 	}
 	if ([extension isEqualToString:@"app"] || [extension isEqualToString:@"png"] || [extension isEqualToString:@"jpg"] || [extension isEqualToString:@"jpeg"] || [extension isEqualToString:@"gif"] || [extension isEqualToString:@"webp"] || [extension isEqualToString:@"icns"] || [extension isEqualToString:@"pdf"] || [extension isEqualToString:@"dmg"]) {
 		NSImage *icon = [[NSWorkspace sharedWorkspace] iconForFile:path];
@@ -448,6 +512,15 @@ static NSView *NppFileBadge(DocumentTab *document, NSString **kind) {
 		if (kind) {
 			*kind = name;
 		}
+		NSImage *symbolImage = NppFileSymbolImage(document.displayName.length ? document.displayName : key);
+		if (!symbolImage) {
+			symbolImage = NppFileSymbolImage(key);
+		}
+		if (symbolImage) {
+			NSImageView *icon = [NSImageView imageViewWithImage:symbolImage];
+			icon.imageScaling = NSImageScaleProportionallyDown;
+			return icon;
+		}
 		NppTabBadge *badge = [NppTabBadge new];
 		badge.mark = mark;
 		badge.fill = fill;
@@ -456,6 +529,12 @@ static NSView *NppFileBadge(DocumentTab *document, NSString **kind) {
 	}
 	if (kind) {
 		*kind = nil;
+	}
+	NSImage *fallbackSymbol = NppFileSymbolImage(document.displayName ?: @"");
+	if (fallbackSymbol) {
+		NSImageView *symbolView = [NSImageView imageViewWithImage:fallbackSymbol];
+		symbolView.imageScaling = NSImageScaleProportionallyDown;
+		return symbolView;
 	}
 	NSImage *image = [NSImage imageWithSystemSymbolName:@"doc.text" accessibilityDescription:@"Text"];
 	NSImageView *icon = [NSImageView imageViewWithImage:image];
@@ -537,6 +616,24 @@ static long NppZoomColumnPosition(ScintillaView *editor, long line, long visualC
 }
 
 @implementation NppTabChip
+- (void)drawRect:(NSRect)dirtyRect {
+	(void)dirtyRect;
+	NSRect bounds = self.bounds;
+	if (self.current) {
+		[NSColor.textBackgroundColor setFill];
+		NSRectFill(bounds);
+		[NSColor.separatorColor setFill];
+		NSRectFill(NSMakeRect(0, 0, 1, bounds.size.height));
+		NSRectFill(NSMakeRect(bounds.size.width - 1, 0, 1, bounds.size.height));
+		if (self.activePane) {
+			[NSColor.controlAccentColor setFill];
+			NSRectFill(NSMakeRect(0, 0, bounds.size.width, 2));
+		}
+	} else {
+		[NSColor.separatorColor setFill];
+		NSRectFill(NSMakeRect(bounds.size.width - 1, 9, 1, MAX(0, bounds.size.height - 18)));
+	}
+}
 @end
 
 // Folder name used by builds before 1.0.0. Only read, once, to copy old settings.
@@ -566,7 +663,14 @@ static NSURL *SupportDirectory(void) {
 	return directory;
 }
 
+static const CGFloat kPaneTabHeight = 40;
+static const CGFloat kPaneCrumbHeight = 30;
+static const CGFloat kToolbarHeight = 50;
+static const CGFloat kStatusHeight = 30;
+
 @interface WorkspaceView : NSView
+@property (nonatomic, assign) CGFloat findCardHeight;
+@property (nonatomic, assign) CGFloat findCardWidth;
 @property (nonatomic, strong) NSView *menuBar;
 @property (nonatomic, strong) NSView *toolbar;
 @property (nonatomic, strong) NSView *tabStrip;
@@ -574,6 +678,7 @@ static NSURL *SupportDirectory(void) {
 @property (nonatomic, strong) NSView *findBar;
 @property (nonatomic, strong) NSView *results;
 @property (nonatomic, strong) NSView *status;
+@property (nonatomic, strong) NSView *viewModeControl;
 @property (nonatomic, strong) NSView *sidebar;
 @property (nonatomic, strong) NSView *compareBar;
 @property (nonatomic, assign) BOOL sidebarVisible;
@@ -720,17 +825,22 @@ static NSURL *SupportDirectory(void) {
 	_layingOut = YES;
 	NSRect bounds = self.bounds;
 	CGFloat menuHeight = 26;
-	CGFloat toolbarHeight = 72;
+	CGFloat toolbarHeight = kToolbarHeight;
 	CGFloat tabHeight = self.tabStrip.hidden ? 0 : 30;
-	CGFloat statusHeight = 24;
+	CGFloat statusHeight = kStatusHeight;
 	CGFloat compareHeight = self.compareVisible ? 32 : 0;
-	CGFloat findHeight = self.findVisible ? 96 : 0;
-	CGFloat resultsHeight = self.resultsVisible ? 260 : 0;
+	CGFloat findHeight = 0;
+	CGFloat resultsHeight = self.resultsVisible ? 300 : 0;
 	CGFloat top = menuHeight + toolbarHeight + tabHeight;
 	self.menuBar.frame = NSMakeRect(0, bounds.size.height - menuHeight, bounds.size.width, menuHeight);
 	self.toolbar.frame = NSMakeRect(0, bounds.size.height - menuHeight - toolbarHeight, bounds.size.width, toolbarHeight);
 	self.tabStrip.frame = NSMakeRect(0, bounds.size.height - top, bounds.size.width, tabHeight);
 	self.status.frame = NSMakeRect(0, 0, bounds.size.width, statusHeight);
+	if (self.viewModeControl && !self.viewModeControl.hidden) {
+		NSSize size = self.viewModeControl.fittingSize;
+		self.viewModeControl.frame = NSMakeRect(bounds.size.width - size.width - 8, floor((statusHeight - size.height) / 2.0), size.width, size.height);
+		self.status.frame = NSMakeRect(0, 0, MAX(0, NSMinX(self.viewModeControl.frame) - 8), statusHeight);
+	}
 	self.compareBar.frame = NSMakeRect(0, statusHeight, bounds.size.width, compareHeight);
 	self.compareBar.hidden = !self.compareVisible;
 	if (self.compareVisible) {
@@ -760,7 +870,6 @@ static NSURL *SupportDirectory(void) {
 	}
 	self.results.frame = NSMakeRect(0, statusHeight + compareHeight, bounds.size.width, resultsHeight);
 	self.results.hidden = !self.resultsVisible;
-	self.findBar.frame = NSMakeRect(0, statusHeight + compareHeight + resultsHeight, bounds.size.width, findHeight);
 	self.findBar.hidden = !self.findVisible;
 	CGFloat bottom = statusHeight + compareHeight + resultsHeight + findHeight;
 	CGFloat side = self.sidebarVisible ? 280 : 0;
@@ -772,6 +881,14 @@ static NSURL *SupportDirectory(void) {
 	}
 	NSRect editorFrame = NSMakeRect(side, bottom, MAX(0, bounds.size.width - side), editorHeight);
 	self.tabs.frame = editorFrame;
+	if (self.findVisible) {
+		// The find bar floats over the top-right of the editor, below the tabs and the breadcrumb.
+		CGFloat cardHeight = self.findCardHeight > 0 ? self.findCardHeight : 48;
+		CGFloat cardWidth = MIN(self.findCardWidth > 0 ? self.findCardWidth : 460, MAX(240, editorFrame.size.width - 32));
+		CGFloat cardX = MAX(editorFrame.origin.x + 12, NSMaxX(editorFrame) - cardWidth - 84);
+		CGFloat cardY = NSMaxY(editorFrame) - kPaneTabHeight - kPaneCrumbHeight - 10 - cardHeight;
+		self.findBar.frame = NSMakeRect(cardX, MAX(bottom + 4, cardY), cardWidth, cardHeight);
+	}
 	self.tabs.clipsToBounds = YES;
 	if ([self.tabs isKindOfClass:[NSTabView class]]) {
 		NSTabView *tabs = (NSTabView *)self.tabs;
@@ -783,6 +900,9 @@ static NSURL *SupportDirectory(void) {
 	[self addSubview:self.results positioned:NSWindowAbove relativeTo:self.tabs];
 	[self addSubview:self.findBar positioned:NSWindowAbove relativeTo:self.results];
 	[self addSubview:self.status positioned:NSWindowAbove relativeTo:self.findBar];
+	if (self.viewModeControl) {
+		[self addSubview:self.viewModeControl positioned:NSWindowAbove relativeTo:self.status];
+	}
 	if (_dropOverlay.superview == self) {
 		_dropOverlay.frame = bounds;
 		[self addSubview:_dropOverlay positioned:NSWindowAbove relativeTo:nil];
@@ -798,8 +918,10 @@ static NSURL *SupportDirectory(void) {
 @end
 
 static const CGFloat kSplitDivider = 5;
-static const CGFloat kPaneHeader = 30;
+static const CGFloat kPaneHeader = kPaneTabHeight + kPaneCrumbHeight;
 static const int kCompareMarker = 25;
+// Files from this size open without colouring, preview or outline.
+static const NSUInteger kNppLargeFileBytes = 32 * 1024 * 1024;
 
 @class NppPaneTabBar;
 
@@ -812,12 +934,89 @@ static const int kCompareMarker = 25;
 @property (nonatomic, copy) NSString *label;
 @end
 
+// Folder / subfolder / file path shown under each pane's tabs.
+@interface NppBreadcrumbView : NSView
+@property (nonatomic, copy) NSString *path;
+@property (nonatomic, copy) NSString *root;
+@property (nonatomic, copy) NSString *title;
+@end
+
+@implementation NppBreadcrumbView
+- (NSView *)hitTest:(NSPoint)point {
+	(void)point;
+	return nil;
+}
+- (NSArray<NSString *> *)components {
+	NSString *path = self.path.stringByStandardizingPath;
+	if (path.length == 0) {
+		return @[self.title.length ? self.title : @"Untitled"];
+	}
+	NSString *root = self.root.stringByStandardizingPath;
+	if (root.length && [path hasPrefix:[root stringByAppendingString:@"/"]]) {
+		NSMutableArray *parts = [NSMutableArray arrayWithObject:root.lastPathComponent];
+		[parts addObjectsFromArray:[[path substringFromIndex:root.length + 1] pathComponents]];
+		return parts;
+	}
+	NSArray *all = [path pathComponents];
+	NSMutableArray *parts = [NSMutableArray array];
+	for (NSString *part in all) {
+		if (![part isEqualToString:@"/"]) {
+			[parts addObject:part];
+		}
+	}
+	if (parts.count > 3) {
+		return [parts subarrayWithRange:NSMakeRange(parts.count - 3, 3)];
+	}
+	return parts;
+}
+- (void)drawRect:(NSRect)dirtyRect {
+	(void)dirtyRect;
+	[NSColor.textBackgroundColor setFill];
+	NSRectFill(self.bounds);
+	[NSColor.separatorColor setFill];
+	NSRectFill(NSMakeRect(0, 0, self.bounds.size.width, 1));
+	NSArray<NSString *> *parts = [self components];
+	NSDictionary *text = @{NSFontAttributeName: [NSFont systemFontOfSize:12.5], NSForegroundColorAttributeName: NSColor.labelColor};
+	NSDictionary *slash = @{NSFontAttributeName: [NSFont systemFontOfSize:12.5], NSForegroundColorAttributeName: NSColor.tertiaryLabelColor};
+	CGFloat x = 16;
+	CGFloat mid = floor(self.bounds.size.height / 2.0);
+	for (NSUInteger index = 0; index < parts.count; index++) {
+		BOOL last = index + 1 == parts.count;
+		NSImage *icon = nil;
+		if (index == 0 && parts.count > 1) {
+			icon = NppTintedSymbol(@"folder", NSColor.systemBlueColor);
+		} else if (last) {
+			icon = NppFileSymbolImage(parts[index]) ?: NppTintedSymbol(@"doc", NSColor.secondaryLabelColor);
+		}
+		if (icon) {
+			[icon drawInRect:NSMakeRect(x, mid - 8, 16, 16)];
+			x += 22;
+		}
+		NSSize size = [parts[index] sizeWithAttributes:text];
+		[parts[index] drawAtPoint:NSMakePoint(x, mid - size.height / 2.0) withAttributes:text];
+		x += ceil(size.width);
+		if (!last) {
+			NSSize slashSize = [@"/" sizeWithAttributes:slash];
+			[@"/" drawAtPoint:NSMakePoint(x + 10, mid - slashSize.height / 2.0) withAttributes:slash];
+			x += 10 + ceil(slashSize.width) + 10;
+		}
+		if (x > self.bounds.size.width - 20) {
+			break;
+		}
+	}
+}
+@end
+
 @interface NppPaneSlot : NSView
+@property (nonatomic, strong) NppBreadcrumbView *crumb;
 @property (nonatomic, assign) NSInteger paneIndex;
 @property (nonatomic, copy) NSString *title;
 @property (nonatomic, assign) BOOL activePane;
 @property (nonatomic, strong) NppPaneTabBar *tabBar;
 @property (nonatomic, assign) NSInteger splitDropSide;
+@property (nonatomic, assign) BOOL previewFullWidth;
+// Share of the editor area the preview takes, 0.15–0.85; kept in the user defaults.
+@property (nonatomic, assign) CGFloat previewRatio;
 - (NSRect)editorRect;
 - (void)layoutContents;
 - (void)removeEditorViews;
@@ -920,33 +1119,6 @@ static const int kCompareMarker = 25;
 - (NppPaneSlot *)paneSlot {
 	return [self.superview isKindOfClass:[NppPaneSlot class]] ? (NppPaneSlot *)self.superview : nil;
 }
-- (BOOL)offerSplitForDocument:(DocumentTab *)document atPoint:(NSPoint)point {
-	CGFloat chipsMin = CGFLOAT_MAX;
-	CGFloat chipsMax = -1;
-	BOOL overChip = NO;
-	for (NSView *view in self.subviews) {
-		if (![view isKindOfClass:[NppTabChip class]]) {
-			continue;
-		}
-		chipsMin = MIN(chipsMin, NSMinX(view.frame));
-		chipsMax = MAX(chipsMax, NSMaxX(view.frame));
-		if (NSPointInRect(point, NSInsetRect(view.frame, -2, 0))) {
-			overChip = YES;
-		}
-	}
-	BOOL besideChips = chipsMax >= 0 && !overChip && (point.x < chipsMin - 8 || point.x > chipsMax + 28);
-	if (!besideChips) {
-		return NO;
-	}
-	BOOL onRight = point.x > chipsMax;
-	if (![self.owner canSplitDocument:document besidePane:self.paneIndex onRight:onRight]) {
-		return NO;
-	}
-	self.dropIndex = -1;
-	[self.paneSlot showSplitPreview:onRight ? 1 : -1];
-	[self setNeedsDisplay:YES];
-	return YES;
-}
 - (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender {
 	return [self draggingUpdated:sender];
 }
@@ -956,9 +1128,7 @@ static const int kCompareMarker = 25;
 		return NSDragOperationNone;
 	}
 	NSPoint point = [self convertPoint:sender.draggingLocation fromView:nil];
-	if ([self offerSplitForDocument:document atPoint:point]) {
-		return NSDragOperationMove;
-	}
+	// A tab dropped anywhere on a tab strip joins that pane; splitting is done from the editor's edges.
 	[self.paneSlot clearSplitPreview];
 	self.dropIndex = [self insertionIndexAtPoint:point];
 	[self setNeedsDisplay:YES];
@@ -1062,6 +1232,130 @@ static const int kCompareMarker = 25;
 }
 @end
 
+static NSString *const kNppPreviewRatioKey = @"previewRatio";
+
+static CGFloat NppClampPreviewRatio(CGFloat ratio) {
+	return MIN(0.85, MAX(0.15, ratio));
+}
+
+// The bar between the editor and the preview: drag it to resize, double-click for
+// half and half, or use its arrows to make one side bigger in steps.
+@interface NppPreviewDivider : NSView
+@property (nonatomic, weak) NppPaneSlot *slot;
+@property (nonatomic, strong) NSButton *growEditor;
+@property (nonatomic, strong) NSButton *growPreview;
+@end
+
+@implementation NppPreviewDivider {
+	BOOL _hover;
+}
+- (instancetype)initWithFrame:(NSRect)frame {
+	self = [super initWithFrame:frame];
+	if (self) {
+		self.identifier = @"npp.previewDivider";
+		_growPreview = [self arrowButton:@"chevron.left" tip:NppL(@"Make the Preview Bigger") action:@selector(growPreviewSide:)];
+		_growEditor = [self arrowButton:@"chevron.right" tip:NppL(@"Make the Editor Bigger") action:@selector(growEditorSide:)];
+		[self addSubview:_growPreview];
+		[self addSubview:_growEditor];
+	}
+	return self;
+}
+- (NSButton *)arrowButton:(NSString *)symbol tip:(NSString *)tip action:(SEL)action {
+	NSImageSymbolConfiguration *config = [NSImageSymbolConfiguration configurationWithPointSize:9 weight:NSFontWeightBold];
+	NSImage *image = [[NSImage imageWithSystemSymbolName:symbol accessibilityDescription:tip] imageWithSymbolConfiguration:config];
+	NSButton *button = [NSButton buttonWithImage:image target:self action:action];
+	button.bordered = NO;
+	button.contentTintColor = NSColor.secondaryLabelColor;
+	button.toolTip = tip;
+	button.wantsLayer = YES;
+	button.layer.cornerRadius = 4;
+	button.layer.backgroundColor = NSColor.controlBackgroundColor.CGColor;
+	button.layer.borderWidth = 1;
+	button.layer.borderColor = NSColor.separatorColor.CGColor;
+	return button;
+}
+- (void)layout {
+	[super layout];
+	CGFloat mid = floor(NSMidY(self.bounds));
+	CGFloat x = floor((NSWidth(self.bounds) - 14) / 2.0);
+	self.growPreview.frame = NSMakeRect(x, mid + 26, 14, 20);
+	self.growEditor.frame = NSMakeRect(x, mid - 46, 14, 20);
+}
+- (void)drawRect:(NSRect)dirtyRect {
+	(void)dirtyRect;
+	CGFloat x = floor(NSMidX(self.bounds));
+	[(_hover ? [NSColor.controlAccentColor colorWithAlphaComponent:0.6] : NSColor.separatorColor) setFill];
+	NSRectFill(NSMakeRect(x - (_hover ? 1 : 0), 0, _hover ? 3 : 1, NSHeight(self.bounds)));
+	// Grip in the middle.
+	NSRect grip = NSMakeRect(x - 2.5, NSMidY(self.bounds) - 14, 5, 28);
+	[NSColor.tertiaryLabelColor setFill];
+	[[NSBezierPath bezierPathWithRoundedRect:grip xRadius:2.5 yRadius:2.5] fill];
+}
+- (void)resetCursorRects {
+	[self addCursorRect:self.bounds cursor:NSCursor.resizeLeftRightCursor];
+}
+- (void)updateTrackingAreas {
+	[super updateTrackingAreas];
+	for (NSTrackingArea *area in self.trackingAreas) {
+		[self removeTrackingArea:area];
+	}
+	[self addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect options:NSTrackingMouseEnteredAndExited | NSTrackingActiveInKeyWindow | NSTrackingInVisibleRect owner:self userInfo:nil]];
+}
+- (void)mouseEntered:(NSEvent *)event {
+	(void)event;
+	_hover = YES;
+	[self setNeedsDisplay:YES];
+}
+- (void)mouseExited:(NSEvent *)event {
+	(void)event;
+	_hover = NO;
+	[self setNeedsDisplay:YES];
+}
+- (void)applyRatio:(CGFloat)ratio {
+	self.slot.previewRatio = NppClampPreviewRatio(ratio);
+	[[NSUserDefaults standardUserDefaults] setDouble:self.slot.previewRatio forKey:kNppPreviewRatioKey];
+	[self.slot layoutContents];
+}
+- (void)growPreviewSide:(id)sender {
+	(void)sender;
+	[self applyRatio:self.slot.previewRatio + 0.2];
+}
+- (void)growEditorSide:(id)sender {
+	(void)sender;
+	[self applyRatio:self.slot.previewRatio - 0.2];
+}
+- (void)mouseDown:(NSEvent *)event {
+	if (event.clickCount == 2) {
+		[self applyRatio:0.5];
+		return;
+	}
+	NppPaneSlot *slot = self.slot;
+	NSRect area = slot.editorRect;
+	// Right edge of the area the editor and preview share (the minimap sits past it).
+	NSView *minimap = nil;
+	for (NSView *view in slot.subviews) {
+		if ([view.identifier isEqualToString:@"npp.minimap"] && !view.hidden) {
+			minimap = view;
+		}
+	}
+	CGFloat right = NSMaxX(area);
+	CGFloat width = MAX(1, NSWidth(area) - (minimap ? NSWidth(minimap.frame) : 0));
+	_hover = YES;
+	while (YES) {
+		NSEvent *next = [self.window nextEventMatchingMask:NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp];
+		CGFloat x = [slot convertPoint:next.locationInWindow fromView:nil].x;
+		self.slot.previewRatio = NppClampPreviewRatio((right - x) / width);
+		[slot layoutContents];
+		if (next.type == NSEventTypeLeftMouseUp) {
+			break;
+		}
+	}
+	[[NSUserDefaults standardUserDefaults] setDouble:slot.previewRatio forKey:kNppPreviewRatioKey];
+	_hover = NO;
+	[self setNeedsDisplay:YES];
+}
+@end
+
 @implementation NppPaneSlot {
 	NppSplitPreview *_splitPreview;
 	BOOL _updatingSplitPreview;
@@ -1075,14 +1369,18 @@ static const int kCompareMarker = 25;
 }
 - (void)layoutContents {
 	CGFloat header = self.headerHeight;
-	self.tabBar.frame = NSMakeRect(0, NSHeight(self.bounds) - header + 2, NSWidth(self.bounds), MAX(0, header - 2));
+	self.tabBar.frame = NSMakeRect(0, NSHeight(self.bounds) - kPaneTabHeight, NSWidth(self.bounds), MIN(header, kPaneTabHeight));
+	self.crumb.frame = NSMakeRect(0, NSHeight(self.bounds) - header, NSWidth(self.bounds), MAX(0, header - kPaneTabHeight));
 	NSRect editorRect = self.editorRect;
 	NSView *minimap = nil;
 	NSView *preview = nil;
 	NSView *csvBar = nil;
 	NSMutableArray<NSView *> *editors = [NSMutableArray array];
 	for (NSView *subview in self.subviews) {
-		if (subview == self.tabBar || subview == _splitPreview) {
+		if (subview == self.tabBar || subview == self.crumb || subview == _splitPreview) {
+			continue;
+		}
+		if ([subview isKindOfClass:[NppPreviewDivider class]]) {
 			continue;
 		}
 		if ([subview.identifier isEqualToString:@"npp.minimap"]) {
@@ -1098,8 +1396,24 @@ static const int kCompareMarker = 25;
 		}
 	}
 	CGFloat mini = (minimap && !minimap.hidden) ? 64 : 0;
-	CGFloat previewWidth = (preview && !preview.hidden) ? floor(editorRect.size.width * 0.42) : 0;
+	BOOL previewShown = preview && !preview.hidden;
+	BOOL previewFull = previewShown && self.previewFullWidth;
+	if (self.previewRatio <= 0) {
+		double saved = [[NSUserDefaults standardUserDefaults] doubleForKey:kNppPreviewRatioKey];
+		self.previewRatio = saved > 0 ? NppClampPreviewRatio(saved) : 0.5;
+	}
+	CGFloat shared = editorRect.size.width - mini;
+	CGFloat previewWidth = previewShown ? (previewFull ? shared : floor(shared * self.previewRatio)) : 0;
+	if (previewShown && !previewFull) {
+		// In a narrow pane the ratio alone could squeeze one side to a sliver.
+		CGFloat minimum = MIN(240, floor(shared / 2));
+		previewWidth = MIN(shared - minimum, MAX(minimum, previewWidth));
+	}
 	CGFloat editorsWidth = MAX(1, editorRect.size.width - mini - previewWidth);
+	for (NSView *editor in editors) {
+		editor.hidden = previewFull;
+	}
+	csvBar.hidden = previewFull;
 	CGFloat csvBarHeight = csvBar ? 32 : 0;
 	for (NSView *editor in editors) {
 		editor.frame = NSMakeRect(editorRect.origin.x, editorRect.origin.y, editorsWidth, MAX(1, editorRect.size.height - csvBarHeight));
@@ -1114,11 +1428,34 @@ static const int kCompareMarker = 25;
 		hint.stringValue = NppL(@"This CSV is open as text.");
 		hint.frame = NSMakeRect(NSMaxX(button.frame) + 8, 7, MAX(40, NSWidth(csvBar.bounds) - NSMaxX(button.frame) - 16), 18);
 	}
+	// The minimap belongs to the editor: it sits at the editor's right edge, and
+	// the preview comes after it.
+	CGFloat previewX = editorRect.origin.x + editorsWidth + (previewFull ? 0 : mini);
 	if (preview && !preview.hidden) {
-		preview.frame = NSMakeRect(editorRect.origin.x + editorsWidth, editorRect.origin.y, previewWidth, editorRect.size.height);
+		preview.frame = NSMakeRect(previewX, editorRect.origin.y, previewWidth, editorRect.size.height);
+	}
+	NppPreviewDivider *divider = nil;
+	for (NSView *subview in self.subviews) {
+		if ([subview isKindOfClass:[NppPreviewDivider class]]) {
+			divider = (NppPreviewDivider *)subview;
+		}
+	}
+	if (previewShown && !previewFull) {
+		if (!divider) {
+			divider = [[NppPreviewDivider alloc] initWithFrame:NSZeroRect];
+			divider.slot = self;
+		}
+		[self addSubview:divider positioned:NSWindowAbove relativeTo:nil];
+		divider.frame = NSMakeRect(previewX - 8, editorRect.origin.y, 16, editorRect.size.height);
+		divider.growPreview.enabled = self.previewRatio < 0.85 - 0.001;
+		divider.growEditor.enabled = self.previewRatio > 0.15 + 0.001;
+		[self.window invalidateCursorRectsForView:divider];
+	} else {
+		[divider removeFromSuperview];
 	}
 	if (minimap && !minimap.hidden) {
-		minimap.frame = NSMakeRect(NSMaxX(editorRect) - mini, editorRect.origin.y, mini, editorRect.size.height);
+		CGFloat mapX = previewFull ? NSMaxX(editorRect) - mini : editorRect.origin.x + editorsWidth;
+		minimap.frame = NSMakeRect(mapX, editorRect.origin.y, mini, editorRect.size.height);
 	}
 	if (self.splitDropSide != 0 && !_updatingSplitPreview) {
 		_updatingSplitPreview = YES;
@@ -1128,7 +1465,7 @@ static const int kCompareMarker = 25;
 }
 - (void)removeEditorViews {
 	for (NSView *subview in self.subviews.copy) {
-		if (subview == self.tabBar || subview == _splitPreview || [subview.identifier isEqualToString:@"npp.minimap"] || [subview.identifier isEqualToString:@"npp.minimapZoom"] || [subview.identifier isEqualToString:@"npp.preview"]) {
+		if (subview == self.tabBar || subview == self.crumb || subview == _splitPreview || [subview.identifier isEqualToString:@"npp.minimap"] || [subview.identifier isEqualToString:@"npp.minimapZoom"] || [subview.identifier isEqualToString:@"npp.preview"] || [subview isKindOfClass:[NppPreviewDivider class]]) {
 			continue;
 		}
 		[subview removeFromSuperview];
@@ -1176,16 +1513,11 @@ static const int kCompareMarker = 25;
 		return;
 	}
 	NSRect bounds = self.bounds;
-	NSRect header = NSMakeRect(0, bounds.size.height - headerHeight, bounds.size.width, headerHeight);
+	NSRect tabs = NSMakeRect(0, bounds.size.height - kPaneTabHeight, bounds.size.width, kPaneTabHeight);
 	[NSColor.windowBackgroundColor setFill];
-	NSRectFill(header);
-	if (self.activePane) {
-		[NSColor.controlAccentColor setFill];
-		NSRectFill(NSMakeRect(0, header.origin.y, bounds.size.width, 2));
-	} else {
-		[NSColor.separatorColor setFill];
-		NSRectFill(NSMakeRect(0, header.origin.y, bounds.size.width, 1));
-	}
+	NSRectFill(tabs);
+	[NSColor.separatorColor setFill];
+	NSRectFill(NSMakeRect(0, tabs.origin.y, bounds.size.width, 1));
 }
 - (void)mouseDown:(NSEvent *)event {
 	NSPoint point = [self convertPoint:event.locationInWindow fromView:nil];
@@ -1211,8 +1543,8 @@ static const int kCompareMarker = 25;
 	NSRect editor = self.editorRect;
 	if (editor.size.width > 1 && point.y <= NSMaxY(editor)) {
 		CGFloat rel = (point.x - editor.origin.x) / editor.size.width;
-		if (rel <= 0.45 || rel >= 0.55) {
-			BOOL onRight = rel >= 0.55;
+		if (rel <= 0.2 || rel >= 0.8) {
+			BOOL onRight = rel >= 0.8;
 			if ([self.tabBar.owner canSplitDocument:document besidePane:self.paneIndex onRight:onRight]) {
 				self.tabBar.dropIndex = -1;
 				[self.tabBar setNeedsDisplay:YES];
@@ -1320,6 +1652,9 @@ static const int kCompareMarker = 25;
 		bar.paneIndex = slot.paneIndex;
 		slot.tabBar = bar;
 		[slot addSubview:bar];
+		NppBreadcrumbView *crumb = [[NppBreadcrumbView alloc] initWithFrame:NSZeroRect];
+		slot.crumb = crumb;
+		[slot addSubview:crumb];
 		[slot registerForDraggedTypes:@[NppTabDragType]];
 		[_slots addObject:slot];
 		[self addSubview:slot];
@@ -1462,6 +1797,53 @@ static const int kCompareMarker = 25;
 }
 @end
 
+@interface AppDelegate (ToolbarChrome)
+- (void)layoutToolbar;
+@end
+
+@interface NppToolbarView : NSView
+@property (nonatomic, weak) AppDelegate *owner;
+@end
+
+@implementation NppToolbarView
+- (void)drawRect:(NSRect)dirtyRect {
+	(void)dirtyRect;
+	[NSColor.windowBackgroundColor setFill];
+	NSRectFill(self.bounds);
+	[NSColor.separatorColor setFill];
+	NSRectFill(NSMakeRect(0, 0, self.bounds.size.width, 1));
+}
+- (void)resizeSubviewsWithOldSize:(NSSize)oldSize {
+	(void)oldSize;
+	[self.owner layoutToolbar];
+}
+@end
+
+// Draws the status line vertically centred, with a hairline above it.
+@interface NppStatusCell : NSTextFieldCell
+@end
+
+@implementation NppStatusCell
+- (NSRect)titleRectForBounds:(NSRect)rect {
+	NSRect title = [super titleRectForBounds:rect];
+	NSSize size = [self cellSizeForBounds:rect];
+	title.origin.y = rect.origin.y + floor((rect.size.height - size.height) / 2.0);
+	title.size.height = size.height;
+	return title;
+}
+- (void)drawInteriorWithFrame:(NSRect)cellFrame inView:(NSView *)controlView {
+	[super drawInteriorWithFrame:[self titleRectForBounds:cellFrame] inView:controlView];
+}
+- (void)drawWithFrame:(NSRect)cellFrame inView:(NSView *)controlView {
+	[NSColor.windowBackgroundColor setFill];
+	NSRectFill(cellFrame);
+	[NSColor.separatorColor setFill];
+	CGFloat lineY = controlView.isFlipped ? NSMinY(cellFrame) : NSMaxY(cellFrame) - 1;
+	NSRectFill(NSMakeRect(NSMinX(cellFrame), lineY, cellFrame.size.width, 1));
+	[self drawInteriorWithFrame:cellFrame inView:controlView];
+}
+@end
+
 @interface AppDelegate (SearchChrome)
 - (void)layoutFindBar;
 - (void)layoutResultsPanel;
@@ -1470,6 +1852,7 @@ static const int kCompareMarker = 25;
 @interface NppChromeView : NSView
 @property (nonatomic, weak) AppDelegate *owner;
 @property (nonatomic, assign) BOOL resultsChrome;
+@property (nonatomic, assign) BOOL card;
 @end
 
 @implementation NppChromeView
@@ -1482,11 +1865,20 @@ static const int kCompareMarker = 25;
 	return self;
 }
 - (void)drawRect:(NSRect)dirtyRect {
+	if (self.card) {
+		NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(self.bounds, 0.5, 0.5) xRadius:10 yRadius:10];
+		[NSColor.textBackgroundColor setFill];
+		[path fill];
+		[NSColor.separatorColor setStroke];
+		path.lineWidth = 1;
+		[path stroke];
+		return;
+	}
 	[[NSColor windowBackgroundColor] setFill];
 	NSRectFill(dirtyRect);
 }
 - (BOOL)isOpaque {
-	return YES;
+	return !self.card;
 }
 - (void)resizeSubviewsWithOldSize:(NSSize)oldSize {
 	(void)oldSize;
@@ -1497,6 +1889,68 @@ static const int kCompareMarker = 25;
 	}
 }
 @end
+
+// "cmd+shift+f" → "⇧⌘F", in the order macOS menus show modifiers.
+static NSString *NppShortcutGlyphs(NSString *spec) {
+	NSString *key = @"";
+	NSEventModifierFlags flags = 0;
+	[EditorSettings parseShortcut:spec ?: @"" key:&key modifiers:&flags];
+	if (key.length == 0) {
+		return @"";
+	}
+	NSMutableString *text = [NSMutableString string];
+	if (flags & NSEventModifierFlagControl) [text appendString:@"⌃"];
+	if (flags & NSEventModifierFlagOption) [text appendString:@"⌥"];
+	// Menus store Shift+letter as the upper-case letter, without the Shift flag.
+	BOOL shiftedLetter = key.length == 1 && ![key isEqualToString:key.lowercaseString];
+	if ((flags & NSEventModifierFlagShift) || shiftedLetter) [text appendString:@"⇧"];
+	if (flags & NSEventModifierFlagCommand) [text appendString:@"⌘"];
+	[text appendString:key.uppercaseString];
+	return text;
+}
+
+// Subsequence match of query in path, scored: consecutive letters, letters in the
+// file name and letters at word starts count more; shorter paths win ties. -1 = no match.
+static NSInteger NppFuzzyScore(NSString *query, NSString *path) {
+	NSString *needle = [[query.lowercaseString componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceCharacterSet] componentsJoinedByString:@""];
+	if (needle.length == 0) {
+		return 0;
+	}
+	NSString *hay = path.lowercaseString;
+	NSRange slash = [hay rangeOfString:@"/" options:NSBackwardsSearch];
+	NSUInteger nameStart = slash.location == NSNotFound ? 0 : slash.location + 1;
+	NSInteger score = 0;
+	NSInteger last = -2;
+	NSUInteger position = 0;
+	for (NSUInteger index = 0; index < needle.length; index++) {
+		unichar wanted = [needle characterAtIndex:index];
+		NSUInteger found = NSNotFound;
+		for (NSUInteger cursor = position; cursor < hay.length; cursor++) {
+			if ([hay characterAtIndex:cursor] == wanted) {
+				found = cursor;
+				break;
+			}
+		}
+		if (found == NSNotFound) {
+			return -1;
+		}
+		if ((NSInteger)found == last + 1) {
+			score += 5;
+		}
+		if (found >= nameStart) {
+			score += 3;
+		}
+		if (found == nameStart || (found > 0 && [@"/_-. " rangeOfString:[hay substringWithRange:NSMakeRange(found - 1, 1)]].location != NSNotFound)) {
+			score += 4;
+		}
+		last = (NSInteger)found;
+		position = found + 1;
+	}
+	if ([[hay substringFromIndex:nameStart] rangeOfString:needle].location != NSNotFound) {
+		score += 25;
+	}
+	return score * 10 - (NSInteger)hay.length;
+}
 
 static NSArray<NSDictionary *> *NppDiffLines(NSArray<NSString *> *left, NSArray<NSString *> *right) {
 	NSInteger prefix = 0;
@@ -1583,7 +2037,229 @@ static NSArray<NSDictionary *> *NppDiffLines(NSArray<NSString *> *left, NSArray<
 	[super layout];
 	CGFloat height = NSHeight(self.bounds);
 	self.imageView.frame = NSMakeRect(2, floor((height - 16) / 2.0), 16, 16);
-	self.textField.frame = NSMakeRect(22, 0, MAX(0, NSWidth(self.bounds) - 28), height);
+	// Centre the label on the same line as the icon; a full-height label draws its text at the top.
+	CGFloat textHeight = ceil(self.textField.fittingSize.height);
+	self.textField.frame = NSMakeRect(24, floor((height - textHeight) / 2.0), MAX(0, NSWidth(self.bounds) - 30), textHeight);
+}
+@end
+
+// Runs in its own script world, out of reach of the document's own scripts (which
+// never run anyway): double-click to jump to a source line or copy a JSON path,
+// and sorting, filtering and totals for CSV tables.
+static NSString *const kNppPreviewScript = @""
+	"(() => {\n"
+	"  if (window.__nppPreview) return;\n"
+	"  window.__nppPreview = true;\n"
+	"  const post = (message) => { try { window.webkit.messageHandlers.npp.postMessage(message); } catch (e) {} };\n"
+	"  const format = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });\n"
+	"  const refreshStats = (table) => {\n"
+	"    const foot = table.tFoot;\n"
+	"    if (!foot || !table.tBodies[0]) return;\n"
+	"    const width = table.tHead.rows[0].cells.length;\n"
+	"    const sums = new Array(width).fill(0), counts = new Array(width).fill(0);\n"
+	"    for (const row of table.tBodies[0].rows) {\n"
+	"      if (row.classList.contains('hidden')) continue;\n"
+	"      for (let i = 1; i < row.cells.length; i++) {\n"
+	"        const n = row.cells[i].dataset.n;\n"
+	"        if (n !== undefined) { sums[i] += Number(n); counts[i]++; }\n"
+	"      }\n"
+	"    }\n"
+	"    for (const row of foot.rows) {\n"
+	"      const average = row.dataset.stat === 'avg';\n"
+	"      for (let i = 1; i < row.cells.length; i++) {\n"
+	"        if (!table.tHead.rows[0].cells[i].classList.contains('num')) continue;\n"
+	"        row.cells[i].textContent = counts[i] ? format.format(average ? sums[i] / counts[i] : sums[i]) : '';\n"
+	"      }\n"
+	"    }\n"
+	"  };\n"
+	"  document.addEventListener('dblclick', (event) => {\n"
+	"    const key = event.target.closest('[data-path]');\n"
+	"    if (key) {\n"
+	"      event.preventDefault();\n"
+	"      getSelection().removeAllRanges();\n"
+	"      post({ type: 'copy', text: key.dataset.path });\n"
+	"      key.classList.add('copied');\n"
+	"      setTimeout(() => key.classList.remove('copied'), 700);\n"
+	"      return;\n"
+	"    }\n"
+	"    if (event.target.closest('a, input, thead, tfoot')) return;\n"
+	"    const block = event.target.closest('[data-line]');\n"
+	"    if (block) {\n"
+	"      getSelection().removeAllRanges();\n"
+	"      post({ type: 'line', line: Number(block.dataset.line) });\n"
+	"    }\n"
+	"  });\n"
+	"  document.addEventListener('click', (event) => {\n"
+	"    const th = event.target.closest('table.data-table thead th');\n"
+	"    if (!th || th.classList.contains('rn')) return;\n"
+	"    const table = th.closest('table');\n"
+	"    const index = Array.prototype.indexOf.call(th.parentNode.cells, th);\n"
+	"    const direction = th.dataset.sort === 'asc' ? 'desc' : th.dataset.sort === 'desc' ? '' : 'asc';\n"
+	"    for (const header of th.parentNode.cells) delete header.dataset.sort;\n"
+	"    const body = table.tBodies[0];\n"
+	"    const rows = Array.from(body.rows);\n"
+	"    const order = (row) => Number(row.cells[0].textContent);\n"
+	"    if (direction) {\n"
+	"      th.dataset.sort = direction;\n"
+	"      const numeric = th.classList.contains('num');\n"
+	"      rows.sort((a, b) => {\n"
+	"        const x = a.cells[index], y = b.cells[index];\n"
+	"        let result;\n"
+	"        if (numeric) {\n"
+	"          const nx = x && x.dataset.n !== undefined ? Number(x.dataset.n) : NaN;\n"
+	"          const ny = y && y.dataset.n !== undefined ? Number(y.dataset.n) : NaN;\n"
+	"          result = isNaN(nx) ? (isNaN(ny) ? 0 : 1) : isNaN(ny) ? -1 : nx - ny;\n"
+	"          if (isNaN(nx) || isNaN(ny)) return result || order(a) - order(b);\n"
+	"        } else {\n"
+	"          result = (x ? x.textContent : '').localeCompare(y ? y.textContent : '', undefined, { numeric: true, sensitivity: 'base' });\n"
+	"        }\n"
+	"        return (direction === 'asc' ? result : -result) || order(a) - order(b);\n"
+	"      });\n"
+	"    } else {\n"
+	"      rows.sort((a, b) => order(a) - order(b));\n"
+	"    }\n"
+	"    for (const row of rows) body.appendChild(row);\n"
+	"  });\n"
+	"  document.addEventListener('input', (event) => {\n"
+	"    const input = event.target.closest('input.table-filter');\n"
+	"    if (!input) return;\n"
+	"    const table = document.querySelector('table.data-table');\n"
+	"    if (!table) return;\n"
+	"    const query = input.value.trim().toLowerCase();\n"
+	"    const rows = table.tBodies[0].rows;\n"
+	"    let shown = 0;\n"
+	"    for (const row of rows) {\n"
+	"      let text = '';\n"
+	"      for (let i = 1; i < row.cells.length; i++) text += row.cells[i].textContent.toLowerCase() + '\\u0001';\n"
+	"      const hit = !query || text.includes(query);\n"
+	"      row.classList.toggle('hidden', !hit);\n"
+	"      if (hit) shown++;\n"
+	"    }\n"
+	"    const count = document.querySelector('.filter-count');\n"
+	"    if (count) count.textContent = query ? `${shown} of ${rows.length} rows` : '';\n"
+	"    refreshStats(table);\n"
+	"  });\n"
+	"})();\n";
+
+@interface NppPreviewNavigator : NSObject <WKNavigationDelegate, WKScriptMessageHandler>
+@property (nonatomic, weak) AppDelegate *owner;
+@property (nonatomic, assign) BOOL loading;
+@property (nonatomic, copy) NSURL *baseURL;
+@property (nonatomic, copy) NSURL *exportURL;
+@property (nonatomic, assign) BOOL forExport;
+@end
+
+@interface AppDelegate (MarkdownPreview)
+- (void)previewDidFinishLoading;
+- (void)previewMessage:(id)body;
+- (void)exportViewDidFinishLoading:(NSURL *)url;
+- (void)exportViewDidFail:(NSError *)error;
+- (void)previewProcessDidTerminate;
+- (void)previewDidFail:(NSError *)error;
+- (void)setViewMode:(NSInteger)mode;
+- (NSInteger)viewModeForKind:(NppPreviewKind)kind;
+@end
+
+static void NppActivateApp(void) {
+	if (@available(macOS 14.0, *)) {
+		[NSApp activate];
+	} else {
+		[NSApp activateIgnoringOtherApps:YES];
+	}
+}
+
+static NSURL *NppURLWithoutFragment(NSURL *url) {
+	NSURLComponents *components = [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:YES];
+	components.fragment = nil;
+	return components.URL ?: url;
+}
+
+@implementation NppPreviewNavigator
+
+- (void)userContentController:(WKUserContentController *)controller didReceiveScriptMessage:(WKScriptMessage *)message {
+	(void)controller;
+	[self.owner previewMessage:message.body];
+}
+- (void)webView:(WKWebView *)webView decidePolicyForNavigationAction:(WKNavigationAction *)action decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
+	NSURL *url = action.request.URL;
+	if (action.navigationType != WKNavigationTypeLinkActivated || !url) {
+		decisionHandler(WKNavigationActionPolicyAllow);
+		return;
+	}
+	// Links to a heading on the same page scroll the preview. With a <base>
+	// pointing at the document's folder, "#heading" resolves against that folder.
+	NSURL *bare = NppURLWithoutFragment(url);
+	BOOL samePage = (webView.URL && [bare isEqual:NppURLWithoutFragment(webView.URL)]) || (self.baseURL && [bare.standardizedURL isEqual:self.baseURL.standardizedURL]);
+	if (url.fragment.length && samePage) {
+		decisionHandler(WKNavigationActionPolicyCancel);
+		NSData *json = [NSJSONSerialization dataWithJSONObject:@[url.fragment.stringByRemovingPercentEncoding ?: url.fragment] options:0 error:nil];
+		NSString *literal = json ? [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding] : @"[\"\"]";
+		[webView evaluateJavaScript:[NSString stringWithFormat:@"var t=document.getElementById(%@[0]);if(t)t.scrollIntoView();", literal] completionHandler:nil];
+		return;
+	}
+	decisionHandler(WKNavigationActionPolicyCancel);
+	if (url.isFileURL) {
+		BOOL directory = NO;
+		NSString *path = url.path;
+		if ([[NSFileManager defaultManager] fileExistsAtPath:path isDirectory:&directory] && !directory) {
+			NSSet<NSString *> *external = [NSSet setWithArray:@[@"png", @"jpg", @"jpeg", @"gif", @"svg", @"webp", @"pdf", @"mp4", @"mov", @"zip"]];
+			if ([external containsObject:url.pathExtension.lowercaseString]) {
+				[[NSWorkspace sharedWorkspace] openURL:url];
+			} else {
+				[self.owner openDroppedPaths:@[path]];
+			}
+		} else if (directory) {
+			[[NSWorkspace sharedWorkspace] openURL:url];
+		}
+		return;
+	}
+	NSString *scheme = url.scheme.lowercaseString;
+	if ([@[@"http", @"https", @"mailto"] containsObject:scheme ?: @""]) {
+		[[NSWorkspace sharedWorkspace] openURL:url];
+	}
+}
+- (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation {
+	self.loading = NO;
+	if (self.exportURL) {
+		NSURL *url = self.exportURL;
+		self.exportURL = nil;
+		// Let WebKit finish laying out pictures before printing.
+		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+			[self.owner exportViewDidFinishLoading:url];
+		});
+		return;
+	}
+	[self.owner previewDidFinishLoading];
+}
+- (void)webView:(WKWebView *)webView didFailNavigation:(WKNavigation *)navigation withError:(NSError *)error {
+	self.loading = NO;
+	[self exportFailed:error];
+}
+- (void)webView:(WKWebView *)webView didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error {
+	self.loading = NO;
+	[self exportFailed:error];
+}
+// WebKit's content process can exit (in the sandbox it exits at launch when
+// WebKit may not start it). Without this the PDF export waits forever and the
+// preview stays blank.
+- (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView {
+	self.loading = NO;
+	if (self.forExport) {
+		[self exportFailed:nil];
+	} else {
+		[self.owner previewProcessDidTerminate];
+	}
+}
+- (void)exportFailed:(NSError *)error {
+	if (!self.forExport && !self.exportURL) {
+		[self.owner previewDidFail:error];
+		return;
+	}
+	if (!self.exportURL) {
+		return;
+	}
+	self.exportURL = nil;
+	[self.owner exportViewDidFail:error];
 }
 @end
 
@@ -1617,6 +2293,14 @@ static NSArray<NSDictionary *> *NppDiffLines(NSArray<NSString *> *left, NSArray<
 	NSButton *_findCancel;
 	NppFindScanToken *_findToken;
 	NSTextField *_status;
+	NSArray<NSDictionary *> *_statusFields;
+	NSURL *_previewFile;
+	BOOL _previewReloadPending;
+	NSDate *_previewLoadStarted;
+	NSArray<NSString *> *_projectFiles;
+	NSString *_projectFilesRoot;
+	NSInteger _projectIndexGeneration;
+	NSString *_filesSearchRoot;
 	NSButton *_tailButton;
 	NSView *_sidebar;
 	NSOutlineView *_folderOutline;
@@ -1647,6 +2331,8 @@ static NSArray<NSDictionary *> *NppDiffLines(NSArray<NSString *> *left, NSArray<
 	NSArray<NSDictionary *> *_compareRows;
 	NSInteger _compareIndex;
 	NSTextField *_findField;
+	NSTextField *_findCount;
+	BOOL _findExpanded;
 	NSTextField *_replaceField;
 	NSButton *_matchCase;
 	NSButton *_wholeWord;
@@ -1664,16 +2350,40 @@ static NSArray<NSDictionary *> *NppDiffLines(NSArray<NSString *> *left, NSArray<
 	NSTimer *_fileWatchTimer;
 	BOOL _showingReloadPrompt;
 	BOOL _hasSavedWindowFrame;
+	// Window frame for each arrangement of displays (see NppDisplayLayoutKey).
+	NSMutableDictionary<NSString *, NSArray<NSNumber *> *> *_windowFrames;
+	CFAbsoluteTime _screensChangedAt;
 	NSRect _savedWindowFrame;
+	BOOL _windowPlaced;
 	NppMacHost _host;
 	NSMutableArray<NSDictionary *> *_plugins;
 	NSMutableArray<NSString *> *_pluginErrors;
 	NSString *_statusOverride;
+	NppCommandPalette *_commandPalette;
+	NSHashTable<DocumentTab *> *_gitPending;
+	WKWebView *_exportView;
+	NppPreviewNavigator *_exportDelegate;
+	NSURL *_exportTarget;
+	NSUInteger _exportGeneration;
+	NSInteger _previewRestarts;
 	NSTableView *_outlineTable;
 	NSArray<NppSymbol *> *_outlineRows;
 	NSInteger _sidebarPage;
 	WKWebView *_preview;
+	WKUserContentController *_previewContent;
+	WKContentRuleList *_remoteBlockRules;
+	BOOL _previewRulesInstalled;
+	BOOL _remoteRulesCompiling;
 	BOOL _previewVisible;
+	BOOL _previewOnly;
+	NSHashTable<DocumentTab *> *_csvTooLarge;
+	NSSegmentedControl *_viewModeControl;
+	NppPreviewNavigator *_previewNavigator;
+	__weak DocumentTab *_previewShownDocument;
+	NSString *_previewShownText;
+	NSURL *_previewShownBase;
+	BOOL _previewShownDark;
+	NppPreviewKind _previewShownKind;
 	NppSnippetStore *_snippets;
 	NppClipboardHistory *_clips;
 	NppUserLanguageStore *_userLanguages;
@@ -1784,6 +2494,10 @@ static void HostStatus(NppMacHost *host, const char *text) {
 	[_macro loadFromURL:[SupportDirectory() URLByAppendingPathComponent:@"macro.json"] error:&error];
 	NSString *langs = [NSBundle.mainBundle pathForResource:@"langs.model" ofType:@"xml"];
 	_catalog = [LangCatalog catalogWithXML:langs];
+	NppCodeHighlighter *highlighter = [[NppCodeHighlighter alloc] initWithCatalog:_catalog];
+	NppSetCodeHighlighter(^NSString *(NSString *code, NSString *tag) {
+		return [NSThread isMainThread] ? [highlighter htmlForCode:code tag:tag] : nil;
+	});
 	_host = {
 		.abi = NPP_MAC_PLUGIN_ABI,
 		.ctx = (__bridge void *)self,
@@ -1975,6 +2689,97 @@ static void HostStatus(NppMacHost *host, const char *text) {
 	[_workspace layoutPanes];
 }
 
+// The current arrangement of displays, e.g. "0,0,1512x982|1512,-200,2560x1440".
+static NSString *NppDisplayLayoutKey(void) {
+	NSMutableArray<NSString *> *parts = [NSMutableArray array];
+	for (NSScreen *screen in [NSScreen screens]) {
+		NSRect frame = screen.frame;
+		[parts addObject:[NSString stringWithFormat:@"%.0f,%.0f,%.0fx%.0f", frame.origin.x, frame.origin.y, frame.size.width, frame.size.height]];
+	}
+	[parts sortUsingSelector:@selector(compare:)];
+	return [parts componentsJoinedByString:@"|"];
+}
+
+static NSArray<NSNumber *> *NppFrameArray(NSRect frame) {
+	return @[@(frame.origin.x), @(frame.origin.y), @(frame.size.width), @(frame.size.height)];
+}
+
+static BOOL NppFrameFromArray(id value, NSRect *frame) {
+	if (![value isKindOfClass:[NSArray class]] || [(NSArray *)value count] != 4) {
+		return NO;
+	}
+	for (id number in (NSArray *)value) {
+		if (![number isKindOfClass:[NSNumber class]]) {
+			return NO;
+		}
+	}
+	NSArray<NSNumber *> *numbers = value;
+	*frame = NSMakeRect(numbers[0].doubleValue, numbers[1].doubleValue, numbers[2].doubleValue, numbers[3].doubleValue);
+	return frame->size.width >= 640 && frame->size.height >= 420;
+}
+
+- (void)windowDidMove:(NSNotification *)notification {
+	(void)notification;
+	[self scheduleRememberWindowFrame];
+}
+
+- (void)windowDidEndLiveResize:(NSNotification *)notification {
+	(void)notification;
+	[self scheduleRememberWindowFrame];
+}
+
+// Moves the system makes while displays come and go are not the user's choice:
+// remember the frame only once the window has been still for a moment, and not
+// right after the displays changed.
+- (void)scheduleRememberWindowFrame {
+	[NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(rememberWindowFrameForLayout:) object:nil];
+	[self performSelector:@selector(rememberWindowFrameForLayout:) withObject:NppDisplayLayoutKey() afterDelay:1.5];
+}
+
+- (void)rememberWindowFrameForLayout:(NSString *)layout {
+	if (!_windowPlaced || !_window.visible || _window.miniaturized || (_window.styleMask & NSWindowStyleMaskFullScreen)) {
+		return;
+	}
+	if (CFAbsoluteTimeGetCurrent() - _screensChangedAt < 3 || ![layout isEqualToString:NppDisplayLayoutKey()]) {
+		return;
+	}
+	if (!_windowFrames) {
+		_windowFrames = [NSMutableDictionary dictionary];
+	}
+	_windowFrames[layout] = NppFrameArray(_window.frame);
+	// Keep the frames of the 8 arrangements used last.
+	while (_windowFrames.count > 8) {
+		NSString *drop = nil;
+		for (NSString *key in _windowFrames) {
+			if (![key isEqualToString:layout]) {
+				drop = key;
+				break;
+			}
+		}
+		if (!drop) {
+			break;
+		}
+		[_windowFrames removeObjectForKey:drop];
+	}
+}
+
+- (void)screensDidChange:(NSNotification *)notification {
+	(void)notification;
+	_screensChangedAt = CFAbsoluteTimeGetCurrent();
+	[NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(rememberWindowFrameForLayout:) object:nil];
+	if (!_window || !_windowPlaced || (_window.styleMask & NSWindowStyleMaskFullScreen)) {
+		return;
+	}
+	NSRect frame;
+	if (NppFrameFromArray(_windowFrames[NppDisplayLayoutKey()], &frame) && [self savedFrameIsVisible:frame]) {
+		// Back to an arrangement seen before: put the window where it was then.
+		if (_window.miniaturized) {
+			_savedWindowFrame = frame;
+		}
+		[_window setFrame:frame display:YES animate:!_window.miniaturized && _window.visible];
+	}
+}
+
 - (BOOL)savedFrameIsVisible:(NSRect)frame {
 	for (NSScreen *screen in [NSScreen screens]) {
 		if (NSIntersectsRect(frame, screen.visibleFrame)) {
@@ -1988,10 +2793,15 @@ static void HostStatus(NppMacHost *host, const char *text) {
 	if (_window.miniaturized) {
 		[_window deminiaturize:nil];
 	}
-	if (_hasSavedWindowFrame && [self savedFrameIsVisible:_savedWindowFrame]) {
+	// Place the window only once, at launch. Later calls (Dock click,
+	// reopen after minimize or close) keep the frame the user left it at,
+	// so the window stays on the display it was on.
+	if (!_windowPlaced && _hasSavedWindowFrame && [self savedFrameIsVisible:_savedWindowFrame]) {
 		[_window setFrame:_savedWindowFrame display:YES];
-	} else {
-		NSScreen *screen = [NSScreen screens].firstObject;
+		_windowPlaced = YES;
+	} else if (!_windowPlaced || ![self savedFrameIsVisible:_window.frame]) {
+		_windowPlaced = YES;
+		NSScreen *screen = _window.screen ?: [NSScreen mainScreen] ?: [NSScreen screens].firstObject;
 		if (screen) {
 			NSRect visible = screen.visibleFrame;
 			NSRect frame = _window.frame;
@@ -2002,7 +2812,7 @@ static void HostStatus(NppMacHost *host, const char *text) {
 			[_window setFrame:frame display:YES];
 		}
 	}
-	[NSApp activateIgnoringOtherApps:YES];
+	NppActivateApp();
 	[_window orderFrontRegardless];
 	[_window makeKeyAndOrderFront:nil];
 }
@@ -2031,7 +2841,6 @@ static void HostStatus(NppMacHost *host, const char *text) {
 	_window.delegate = self;
 	_window.minSize = NSMakeSize(640, 420);
 	_window.restorable = NO;
-	_window.collectionBehavior = NSWindowCollectionBehaviorMoveToActiveSpace;
 	_workspace = [[WorkspaceView alloc] initWithFrame:_window.contentView.bounds];
 	_workspace.dropOwner = self;
 	_workspace.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
@@ -2047,25 +2856,53 @@ static void HostStatus(NppMacHost *host, const char *text) {
 	_activePane = 0;
 	_menuBar = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 1100, 26)];
 	_toolbar = [self buildToolbar];
+	[self refreshShortcutHints];
 	_tabStrip = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 1100, 30)];
 	_tabStrip.hidden = YES;
 	_hits = [NSMutableArray array];
 	_resultsPanel = [self buildResultsPanel];
-	_status = [NSTextField labelWithString:@"Ready"];
-	_status.drawsBackground = YES;
-	_status.backgroundColor = [NSColor windowBackgroundColor];
-	_findField = [[NSTextField alloc] initWithFrame:NSZeroRect];
-	_findField.placeholderString = @"Find";
+	_status = [NSTextField labelWithString:NppL(@"Ready")];
+	NppStatusCell *statusCell = [[NppStatusCell alloc] initTextCell:@"Ready"];
+	statusCell.editable = NO;
+	statusCell.selectable = NO;
+	statusCell.bordered = NO;
+	statusCell.drawsBackground = NO;
+	statusCell.font = [NSFont systemFontOfSize:12.5];
+	statusCell.lineBreakMode = NSLineBreakByTruncatingTail;
+	_status.cell = statusCell;
+	NSClickGestureRecognizer *statusClick = [[NSClickGestureRecognizer alloc] initWithTarget:self action:@selector(statusClicked:)];
+	[_status addGestureRecognizer:statusClick];
+	NSSearchField *findSearch = [[NSSearchField alloc] initWithFrame:NSZeroRect];
+	findSearch.sendsWholeSearchString = YES;
+	findSearch.sendsSearchStringImmediately = NO;
+	_findField = findSearch;
+	_findField.placeholderString = NppL(@"Find");
+	_findField.font = [NSFont systemFontOfSize:13];
 	_findField.target = self;
 	_findField.action = @selector(findNext:);
 	_findField.delegate = (id<NSTextFieldDelegate>)self;
 	_findField.tag = 1;
 	_replaceField = [[NSTextField alloc] initWithFrame:NSZeroRect];
-	_replaceField.placeholderString = @"Replace";
+	_replaceField.placeholderString = NppL(@"Replace");
 	_replaceField.delegate = (id<NSTextFieldDelegate>)self;
 	_replaceField.tag = 2;
-	NppChromeView *find = [[NppChromeView alloc] initWithFrame:NSMakeRect(0, 0, 1100, 96)];
+	NppChromeView *find = [[NppChromeView alloc] initWithFrame:NSMakeRect(0, 0, 460, 48)];
 	find.owner = self;
+	find.card = YES;
+	find.layer.masksToBounds = NO;
+	NSShadow *cardShadow = [NSShadow new];
+	cardShadow.shadowColor = [NSColor colorWithWhite:0 alpha:0.16];
+	cardShadow.shadowOffset = NSMakeSize(0, -2);
+	cardShadow.shadowBlurRadius = 10;
+	find.shadow = cardShadow;
+	_replaceField.font = [NSFont systemFontOfSize:13];
+	_replaceField.bezelStyle = NSTextFieldRoundedBezel;
+	_findCount = [NSTextField labelWithString:@""];
+	_findCount.font = [NSFont monospacedDigitSystemFontOfSize:12 weight:NSFontWeightRegular];
+	_findCount.textColor = NSColor.secondaryLabelColor;
+	_findCount.alignment = NSTextAlignmentRight;
+	_findCount.tag = 17;
+	[find addSubview:_findCount];
 	[find addSubview:_findField];
 	[find addSubview:_replaceField];
 	_matchCase = [self check:@"Match case" frame:NSZeroRect];
@@ -2093,7 +2930,30 @@ static void HostStatus(NppMacHost *host, const char *text) {
 	findClose.imagePosition = NSImageOnly;
 	findClose.tag = 16;
 	findClose.toolTip = NppL(@"Close");
-	for (NSButton *button in @[next, previous, replace, replaceAll, inFiles, findClose]) {
+	next.image = [NSImage imageWithSystemSymbolName:@"chevron.down" accessibilityDescription:NppL(@"Next")];
+	next.toolTip = NppL(@"Next");
+	previous.image = [NSImage imageWithSystemSymbolName:@"chevron.up" accessibilityDescription:NppL(@"Previous")];
+	previous.toolTip = NppL(@"Previous");
+	NSButton *expand = [self button:@"Replace" action:@selector(toggleFindExpanded:) frame:NSZeroRect];
+	expand.image = [NSImage imageWithSystemSymbolName:@"slider.horizontal.3" accessibilityDescription:NppL(@"Replace")];
+	expand.toolTip = NppL(@"Replace and options");
+	expand.tag = 18;
+	for (NSButton *button in @[next, previous, findClose, expand]) {
+		button.imagePosition = NSImageOnly;
+		button.bordered = NO;
+		button.title = @"";
+		button.contentTintColor = NSColor.secondaryLabelColor;
+		button.image = [button.image imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:13 weight:NSFontWeightMedium]] ?: button.image;
+	}
+	for (NSButton *button in @[replace, replaceAll, inFiles]) {
+		button.controlSize = NSControlSizeSmall;
+		button.font = [NSFont systemFontOfSize:12];
+	}
+	for (NSButton *box in @[_matchCase, _wholeWord, _regex, _wrap, _dotAll]) {
+		box.controlSize = NSControlSizeSmall;
+		box.font = [NSFont systemFontOfSize:12];
+	}
+	for (NSButton *button in @[next, previous, replace, replaceAll, inFiles, findClose, expand]) {
 		[find addSubview:button];
 	}
 	_workspace.menuBar = _menuBar;
@@ -2157,10 +3017,17 @@ static void HostStatus(NppMacHost *host, const char *text) {
 	[_workspace addSubview:find];
 	[_workspace addSubview:_compareBar];
 	[_workspace addSubview:_status];
+	_viewModeControl = [self buildViewModeControl];
+	_workspace.viewModeControl = _viewModeControl;
+	[_workspace addSubview:_viewModeControl];
 	[[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(syncActivePaneFromFocus) name:NSWindowDidUpdateNotification object:_window];
+	NSApp.servicesProvider = self;
+	[NSApp registerServicesMenuSendTypes:@[NSPasteboardTypeString] returnTypes:@[NSPasteboardTypeString]];
+	[[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(screensDidChange:) name:NSApplicationDidChangeScreenParametersNotification object:nil];
 	_window.contentView = _workspace;
 	[self applyWindowTheme];
 	[_workspace layoutPanes];
+	[self layoutToolbar];
 }
 
 - (NSButton *)check:(NSString *)title frame:(NSRect)frame {
@@ -2175,88 +3042,196 @@ static void HostStatus(NppMacHost *host, const char *text) {
 	return button;
 }
 
-- (NSButton *)toolButton:(NSString *)symbol title:(NSString *)title tip:(NSString *)tip action:(SEL)action {
-	NSImage *image = [NSImage imageWithSystemSymbolName:symbol accessibilityDescription:NppL(title)];
-	image.size = NSMakeSize(16, 16);
-	NSButton *button = [NSButton buttonWithTitle:NppL(title) image:image target:self action:action];
-	button.imagePosition = NSImageLeading;
-	button.imageScaling = NSImageScaleProportionallyDown;
-	button.bezelStyle = NSBezelStyleTexturedRounded;
-	button.font = [NSFont systemFontOfSize:12];
-	button.toolTip = NppL(tip);
-	button.identifier = title;
-	button.bordered = YES;
+- (void)styleToolButton:(NSButton *)button title:(NSString *)title {
+	NSDictionary *attributes = @{
+		NSFontAttributeName: [NSFont systemFontOfSize:13],
+		NSForegroundColorAttributeName: NSColor.labelColor
+	};
+	button.attributedTitle = [[NSAttributedString alloc] initWithString:title ?: @"" attributes:attributes];
 	[button sizeToFit];
 	NSRect frame = button.frame;
-	frame.size.width = MAX(54, ceil(frame.size.width) + 10);
-	frame.size.height = 30;
+	frame.size.width = ceil(frame.size.width) + 16;
+	frame.size.height = 32;
 	button.frame = frame;
+}
+
+- (NSButton *)toolButton:(NSString *)symbol title:(NSString *)title tip:(NSString *)tip action:(SEL)action {
+	NSImage *image = [NSImage imageWithSystemSymbolName:symbol accessibilityDescription:NppL(title)];
+	image = [image imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:15 weight:NSFontWeightRegular]] ?: image;
+	NSButton *button = [NSButton buttonWithTitle:NppL(title) image:image target:self action:action];
+	button.imagePosition = title.length ? NSImageLeading : NSImageOnly;
+	button.imageScaling = NSImageScaleProportionallyDown;
+	button.bezelStyle = NSBezelStyleRecessed;
+	button.showsBorderOnlyWhileMouseInside = YES;
+	if (title.length) {
+		NSImage *tinted = NppTintedSymbol(symbol, NSColor.controlAccentColor);
+		tinted.size = NSMakeSize(18, 18);
+		button.image = tinted ?: button.image;
+	}
+	button.contentTintColor = NSColor.controlAccentColor;
+	button.toolTip = NppL(tip);
+	button.identifier = title;
+	if (title.length) {
+		[self styleToolButton:button title:NppL(title)];
+	} else {
+		button.title = @"";
+		button.frame = NSMakeRect(0, 0, 34, 32);
+	}
 	return button;
 }
 
+- (NSMenuItem *)toolsItem:(NSString *)title symbol:(NSString *)symbol action:(SEL)action {
+	NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:NppL(title) action:action keyEquivalent:@""];
+	item.target = self;
+	[self applyMenuIcon:symbol toItem:item];
+	return item;
+}
+
 - (NSView *)buildToolbar {
-	NSView *bar = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 1100, 72)];
+	NppToolbarView *bar = [[NppToolbarView alloc] initWithFrame:NSMakeRect(0, 0, 1100, kToolbarHeight)];
+	bar.owner = self;
 	bar.clipsToBounds = YES;
-	NSArray *rows = @[
-		@[
-			@[@"doc.badge.plus", @"New", @"New", NSStringFromSelector(@selector(newDocument:))],
-			@[@"folder", @"Open", @"Open", NSStringFromSelector(@selector(openDocument:))],
-			@[@"square.and.arrow.down", @"Save", @"Save", NSStringFromSelector(@selector(saveDocument:))],
-			@[@"square.and.arrow.down.on.square", @"All", @"Save All", NSStringFromSelector(@selector(saveAllDocuments:))],
-			@[@"xmark", @"Close", @"Close", NSStringFromSelector(@selector(closeDocument:))],
-			@[@"|"],
-			@[@"arrow.uturn.backward", @"Undo", @"Undo", NSStringFromSelector(@selector(undo:))],
-			@[@"arrow.uturn.forward", @"Redo", @"Redo", NSStringFromSelector(@selector(redo:))],
-			@[@"|"],
-			@[@"scissors", @"Cut", @"Cut", NSStringFromSelector(@selector(cut:))],
-			@[@"doc.on.doc", @"Copy", @"Copy", NSStringFromSelector(@selector(copy:))],
-			@[@"doc.on.clipboard", @"Paste", @"Paste", NSStringFromSelector(@selector(paste:))],
-			@[@"|"],
-			@[@"magnifyingglass", @"Find", @"Find", NSStringFromSelector(@selector(showFind:))],
-			@[@"doc.text.magnifyingglass", @"Files", @"Find in Files", NSStringFromSelector(@selector(showFindInFiles:))],
-			@[@"arrow.left.arrow.right", @"Replace", @"Replace", NSStringFromSelector(@selector(showReplace:))]
-		],
-		@[
-			@[@"curlybraces", @"Format JSON", @"Format JSON", NSStringFromSelector(@selector(formatJSON:))],
-			@[@"chevron.left.forwardslash.chevron.right", @"Format XML", @"Format XML", NSStringFromSelector(@selector(formatXML:))],
-			@[@"plus.forwardslash.minus", @"Compare", @"Compare Panes", NSStringFromSelector(@selector(comparePanes:))],
-			@[@"|"],
-			@[@"text.append", @"Tail", @"Start tail -f", NSStringFromSelector(@selector(toggleMonitoring:))],
-			@[@"rectangle.split.2x1", @"Split", @"Split the tabs to the right into a new pane", NSStringFromSelector(@selector(splitRight:))],
-			@[@"|"],
-			@[@"record.circle", @"Record", @"Record Macro", NSStringFromSelector(@selector(startMacro:))],
-			@[@"stop.circle", @"Stop", @"Stop Macro", NSStringFromSelector(@selector(stopMacro:))],
-			@[@"play.circle", @"Play", @"Play Macro", NSStringFromSelector(@selector(playMacro:))]
-		]
+	NSArray *items = @[
+		@[@"doc", @"New", @"New", NSStringFromSelector(@selector(newDocument:))],
+		@[@"folder", @"Open", @"Open", NSStringFromSelector(@selector(openDocument:))],
+		@[@"square.and.arrow.down", @"Save", @"Save", NSStringFromSelector(@selector(saveDocument:))],
+		@[@"|"],
+		@[@"arrow.uturn.backward", @"", @"Undo", NSStringFromSelector(@selector(undo:))],
+		@[@"arrow.uturn.forward", @"", @"Redo", NSStringFromSelector(@selector(redo:))],
+		@[@"|"]
 	];
-	for (NSInteger rowIndex = 0; rowIndex < (NSInteger)rows.count; rowIndex++) {
-		CGFloat y = (rows.count - 1 - rowIndex) * 36 + 4;
-		CGFloat x = 8;
-		for (NSArray *item in rows[rowIndex]) {
-			if ([item[0] isEqualToString:@"|"]) {
-				NSBox *rule = [[NSBox alloc] initWithFrame:NSMakeRect(x + 4, y + 1, 1, 28)];
-				rule.boxType = NSBoxSeparator;
-				[bar addSubview:rule];
-				x += 14;
-				continue;
-			}
-			NSButton *button = [self toolButton:item[0] title:item[1] tip:item[2] action:NSSelectorFromString(item[3])];
-			if ([item[1] isEqualToString:@"Tail"]) {
-				button.buttonType = NSButtonTypeToggle;
-				_tailButton = button;
-			}
-			if ([item[1] isEqualToString:@"Format JSON"] || [item[1] isEqualToString:@"Format XML"]) {
-				button.enabled = _settings.formatDocuments;
-			}
-			NSRect frame = button.frame;
-			frame.origin = NSMakePoint(x, y);
-			button.frame = frame;
-			[bar addSubview:button];
-			x += frame.size.width + 4;
+	NSInteger tag = 710;
+	for (NSArray *item in items) {
+		if ([item[0] isEqualToString:@"|"]) {
+			NSBox *rule = [[NSBox alloc] initWithFrame:NSMakeRect(0, 0, 1, 24)];
+			rule.boxType = NSBoxSeparator;
+			rule.identifier = @"npp.toolbar.rule";
+			[bar addSubview:rule];
+			continue;
 		}
+		NSButton *button = [self toolButton:item[0] title:item[1] tip:item[2] action:NSSelectorFromString(item[3])];
+		if ([item[1] length] == 0) {
+			button.identifier = item[2];
+			button.contentTintColor = NSColor.secondaryLabelColor;
+		}
+		button.tag = tag++;
+		[bar addSubview:button];
 	}
+	NSSearchField *search = [[NSSearchField alloc] initWithFrame:NSMakeRect(0, 0, 420, 30)];
+	search.placeholderString = NppL(@"Search in files");
+	search.font = [NSFont systemFontOfSize:13];
+	search.controlSize = NSControlSizeLarge;
+	search.sendsWholeSearchString = YES;
+	search.target = self;
+	search.action = @selector(toolbarSearchInFiles:);
+	search.tag = 701;
+	[bar addSubview:search];
+	NSPopUpButton *tools = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(0, 0, 120, 32) pullsDown:YES];
+	tools.bezelStyle = NSBezelStyleRounded;
+	tools.tag = 702;
+	tools.font = [NSFont systemFontOfSize:13];
+	NSMenu *menu = [[NSMenu alloc] initWithTitle:NppL(@"Tools")];
+	NSMenuItem *head = [[NSMenuItem alloc] initWithTitle:NppL(@"Tools") action:nil keyEquivalent:@""];
+	head.image = [[NSImage imageWithSystemSymbolName:@"wrench.and.screwdriver" accessibilityDescription:NppL(@"Tools")] imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:13 weight:NSFontWeightRegular]];
+	[menu addItem:head];
+	[menu addItem:[self toolsItem:@"Format JSON" symbol:@"curlybraces" action:@selector(formatJSON:)]];
+	[menu addItem:[self toolsItem:@"Format XML" symbol:@"chevron.left.forwardslash.chevron.right" action:@selector(formatXML:)]];
+	[menu addItem:[self toolsItem:@"Compare Panes" symbol:@"plus.forwardslash.minus" action:@selector(comparePanes:)]];
+	[menu addItem:[NSMenuItem separatorItem]];
+	[menu addItem:[self toolsItem:@"Find" symbol:@"magnifyingglass" action:@selector(showFind:)]];
+	[menu addItem:[self toolsItem:@"Replace" symbol:@"arrow.left.arrow.right" action:@selector(showReplace:)]];
+	[menu addItem:[self toolsItem:@"Find in Files" symbol:@"doc.text.magnifyingglass" action:@selector(showFindInFiles:)]];
+	[menu addItem:[NSMenuItem separatorItem]];
+	[menu addItem:[self toolsItem:@"Save All" symbol:@"square.and.arrow.down.on.square" action:@selector(saveAllDocuments:)]];
+	[menu addItem:[self toolsItem:@"Close" symbol:@"xmark" action:@selector(closeDocument:)]];
+	[menu addItem:[self toolsItem:@"Start tail -f" symbol:@"text.append" action:@selector(toggleMonitoring:)]];
+	[menu addItem:[NSMenuItem separatorItem]];
+	[menu addItem:[self toolsItem:@"Record Macro" symbol:@"record.circle" action:@selector(startMacro:)]];
+	[menu addItem:[self toolsItem:@"Stop Macro" symbol:@"stop.circle" action:@selector(stopMacro:)]];
+	[menu addItem:[self toolsItem:@"Play Macro" symbol:@"play.circle" action:@selector(playMacro:)]];
+	tools.menu = menu;
+	[tools sizeToFit];
+	tools.frame = NSMakeRect(0, 0, ceil(NSWidth(tools.frame)) + 8, 32);
+	[bar addSubview:tools];
+	NSButton *sidebarToggle = [self toolButton:@"sidebar.left" title:@"" tip:@"Folder Sidebar" action:@selector(toggleFolderSidebar:)];
+	sidebarToggle.identifier = nil;
+	sidebarToggle.contentTintColor = NSColor.secondaryLabelColor;
+	sidebarToggle.tag = 703;
+	[bar addSubview:sidebarToggle];
+	NSButton *split = [self toolButton:@"rectangle.split.2x1" title:@"" tip:@"Split the tabs to the right into a new pane" action:@selector(splitRight:)];
+	split.identifier = nil;
+	split.contentTintColor = NSColor.secondaryLabelColor;
+	split.tag = 704;
+	[bar addSubview:split];
+	NSPopUpButton *views = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(0, 0, 52, 32) pullsDown:YES];
+	views.bordered = NO;
+	views.tag = 705;
+	NSMenu *viewMenu = [[NSMenu alloc] initWithTitle:@""];
+	NSMenuItem *viewHead = [[NSMenuItem alloc] initWithTitle:@"" action:nil keyEquivalent:@""];
+	viewHead.image = [[NSImage imageWithSystemSymbolName:@"list.bullet" accessibilityDescription:NppL(@"Symbols")] imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:15 weight:NSFontWeightRegular]];
+	[viewMenu addItem:viewHead];
+	[viewMenu addItem:[self toolsItem:@"Symbols" symbol:@"list.bullet.indent" action:@selector(showOutline:)]];
+	[viewMenu addItem:[self toolsItem:@"Folder Sidebar" symbol:@"sidebar.left" action:@selector(toggleFolderSidebar:)]];
+	NSMenuItem *minimapToggle = [self toolsItem:@"Minimap" symbol:@"map" action:@selector(toggleMinimap:)];
+	minimapToggle.identifier = @"npp.toolbar.minimap";
+	minimapToggle.state = _settings.showMinimap ? NSControlStateValueOn : NSControlStateValueOff;
+	[viewMenu addItem:minimapToggle];
+	[viewMenu addItem:[self toolsItem:@"Open Folder…" symbol:@"folder.badge.plus" action:@selector(openFolder:)]];
+	views.menu = viewMenu;
+	views.toolTip = NppL(@"Symbols");
+	[bar addSubview:views];
 	bar.identifier = @"toolbar";
 	return bar;
+}
+
+- (void)layoutToolbar {
+	NSView *bar = _toolbar;
+	CGFloat width = bar.bounds.size.width;
+	CGFloat height = bar.bounds.size.height;
+	CGFloat x = 12;
+	for (NSView *view in bar.subviews) {
+		if (view.tag >= 710 || [view.identifier isEqualToString:@"npp.toolbar.rule"]) {
+			if ([view.identifier isEqualToString:@"npp.toolbar.rule"]) {
+				view.frame = NSMakeRect(x + 6, floor((height - 24) / 2.0), 1, 24);
+				x += 14;
+			} else {
+				NSRect frame = view.frame;
+				frame.origin = NSMakePoint(x, floor((height - frame.size.height) / 2.0));
+				view.frame = frame;
+				x += frame.size.width + 2;
+			}
+		}
+	}
+	CGFloat right = width - 12;
+	NSView *views = [bar viewWithTag:705];
+	views.frame = NSMakeRect(right - 52, floor((height - 32) / 2.0), 52, 32);
+	right = NSMinX(views.frame) - 4;
+	NSView *split = [bar viewWithTag:704];
+	split.frame = NSMakeRect(right - 34, floor((height - 32) / 2.0), 34, 32);
+	right = NSMinX(split.frame) - 4;
+	NSView *sidebarToggle = [bar viewWithTag:703];
+	sidebarToggle.frame = NSMakeRect(right - 34, floor((height - 32) / 2.0), 34, 32);
+	right = NSMinX(sidebarToggle.frame) - 24;
+	NSView *tools = [bar viewWithTag:702];
+	CGFloat toolsWidth = NSWidth(tools.frame);
+	CGFloat searchWidth = MAX(160, MIN(460, right - toolsWidth - 24 - (x + 12)));
+	NSView *search = [bar viewWithTag:701];
+	search.frame = NSMakeRect(x + 12, floor((height - 30) / 2.0), searchWidth, 30);
+	tools.frame = NSMakeRect(NSMaxX(search.frame) + 24, floor((height - 32) / 2.0), toolsWidth, 32);
+}
+
+- (void)toolbarSearchInFiles:(NSSearchField *)sender {
+	NSString *query = sender.stringValue;
+	if (query.length == 0) {
+		return;
+	}
+	_findField.stringValue = query;
+	[self presentFindInFilesReplacing:NO];
+	_filesQuery.stringValue = query;
+	NSButton *findAll = (NSButton *)[self chromeTagged:25 in:_resultsPanel];
+	if ([findAll isKindOfClass:[NSButton class]] && findAll.enabled) {
+		[findAll performClick:nil];
+	}
 }
 
 - (void)rebuildTabStrip {
@@ -2272,7 +3247,7 @@ static void HostStatus(NppMacHost *host, const char *text) {
 		}
 		NSArray *tabs = pane < (NSInteger)_paneTabs.count ? _paneTabs[pane] : @[];
 		id visible = _paneDocuments[pane];
-		CGFloat x = 6;
+		CGFloat x = 0;
 		for (DocumentTab *document in tabs) {
 			if (![document isKindOfClass:[DocumentTab class]]) {
 				continue;
@@ -2280,12 +3255,13 @@ static void HostStatus(NppMacHost *host, const char *text) {
 			BOOL current = document == visible;
 			BOOL activePane = pane == _activePane;
 			NSString *name = document.title ?: @"Untitled";
-			NSFont *font = current ? [NSFont boldSystemFontOfSize:12] : [NSFont systemFontOfSize:12];
+			NSFont *font = current ? [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold] : [NSFont systemFontOfSize:13];
 			NSColor *textColor = current ? NSColor.labelColor : NSColor.secondaryLabelColor;
 			NSString *kind = nil;
 			NSView *badge = NppFileBadge(document, &kind);
 			CGFloat natural = ceil([name sizeWithAttributes:@{NSFontAttributeName: font}].width);
-			CGFloat width = MIN(240, MAX(148, natural + 64));
+			CGFloat width = MIN(260, MAX(132, natural + 76));
+			CGFloat height = kPaneTabHeight;
 			NppTabButton *button = [[NppTabButton alloc] initWithFrame:NSZeroRect];
 			button.buttonType = NSButtonTypeMomentaryPushIn;
 			button.title = @"";
@@ -2296,42 +3272,43 @@ static void HostStatus(NppMacHost *host, const char *text) {
 			button.bordered = NO;
 			NSString *location = document.path.length ? document.path : name;
 			button.toolTip = kind.length ? [NSString stringWithFormat:@"%@\n%@", location, kind] : location;
-			NppTabChip *chip = [[NppTabChip alloc] initWithFrame:NSMakeRect(x, 2, width, 24)];
+			NppTabChip *chip = [[NppTabChip alloc] initWithFrame:NSMakeRect(x, 0, width, height)];
 			chip.document = document;
-			chip.wantsLayer = YES;
-			chip.layer.cornerRadius = 5;
-			chip.layer.backgroundColor = (current ? NSColor.controlBackgroundColor : NSColor.clearColor).CGColor;
-			if (current && activePane) {
-				chip.layer.borderWidth = 1;
-				chip.layer.borderColor = NSColor.controlAccentColor.CGColor;
-			} else if (current) {
-				chip.layer.borderWidth = 1;
-				chip.layer.borderColor = NSColor.separatorColor.CGColor;
-			}
-			badge.frame = NSMakeRect(5, 4, 18, 16);
-			button.frame = NSMakeRect(0, 0, width, 24);
-			CGFloat labelWidth = MAX(24, width - 52);
-			NppTabLabel *label = [[NppTabLabel alloc] initWithFrame:NSMakeRect(26, 2, labelWidth, 20)];
+			chip.current = current;
+			chip.activePane = activePane;
+			CGFloat mid = floor(height / 2.0);
+			badge.frame = NSMakeRect(14, mid - 8, 18, 16);
+			button.frame = NSMakeRect(0, 0, width, height);
+			CGFloat labelWidth = MAX(24, width - 40 - 32);
+			NppTabLabel *label = [[NppTabLabel alloc] initWithFrame:NSMakeRect(40, mid - 10, labelWidth, 20)];
 			label.text = NppFitTitle(name, font, labelWidth);
 			label.font = font;
 			label.textColor = textColor;
 			label.toolTip = button.toolTip;
-			NppTabCloseButton *close = [[NppTabCloseButton alloc] initWithFrame:NSMakeRect(width - 22, 2, 18, 20)];
+			NppTabCloseButton *close = [[NppTabCloseButton alloc] initWithFrame:NSMakeRect(width - 30, mid - 9, 18, 18)];
 			close.bordered = NO;
-			close.title = @"×";
-			close.contentTintColor = document.dirty ? NSColor.systemOrangeColor : textColor;
-			close.font = [NSFont systemFontOfSize:15 weight:NSFontWeightSemibold];
+			if (document.dirty) {
+				close.image = NppTintedSymbol(@"circle.fill", NSColor.systemOrangeColor);
+				close.image.size = NSMakeSize(8, 8);
+			} else {
+				NSImage *xmark = [NSImage imageWithSystemSymbolName:@"xmark" accessibilityDescription:@"Close"];
+				xmark = [xmark imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:10 weight:NSFontWeightSemibold]] ?: xmark;
+				close.image = xmark;
+				close.contentTintColor = current && activePane ? NSColor.controlAccentColor : NSColor.secondaryLabelColor;
+			}
+			close.imagePosition = NSImageOnly;
+			close.title = @"";
 			close.target = self;
 			close.action = @selector(closeTabButton:);
 			close.document = document;
-			close.toolTip = @"Close";
+			close.toolTip = NppL(@"Close");
 			chip.clipsToBounds = YES;
 			[chip addSubview:button];
 			[chip addSubview:badge];
 			[chip addSubview:label];
 			[chip addSubview:close];
 			[bar addSubview:chip];
-			x += width + 4;
+			x += width;
 		}
 		[bar noteContentWidth:x + 6];
 		DocumentTab *currentDocument = [visible isKindOfClass:[DocumentTab class]] ? visible : nil;
@@ -2353,6 +3330,10 @@ static void HostStatus(NppMacHost *host, const char *text) {
 		id shown = _paneDocuments[index];
 		DocumentTab *document = [shown isKindOfClass:[DocumentTab class]] ? shown : nil;
 		slot.title = document.displayName.length ? document.displayName : (document ? @"Untitled" : @"Empty");
+		slot.crumb.path = document.path;
+		slot.crumb.title = slot.title;
+		slot.crumb.root = _workspace.sidebarVisible ? _folderRoot : nil;
+		[slot.crumb setNeedsDisplay:YES];
 		slot.activePane = index == _activePane;
 		[slot setNeedsDisplay:YES];
 	}
@@ -2434,6 +3415,40 @@ static void HostStatus(NppMacHost *host, const char *text) {
 	[self closeDocument:nil];
 }
 
+// A small on/off button for search options (Aa, ab, .*), tinted when on.
+- (NSButton *)searchToggle:(NSString *)title tip:(NSString *)tip {
+	NSButton *button = [NSButton buttonWithTitle:title target:self action:@selector(searchToggleChanged:)];
+	[button setButtonType:NSButtonTypePushOnPushOff];
+	button.bordered = NO;
+	button.wantsLayer = YES;
+	button.layer.cornerRadius = 5;
+	button.font = [NSFont monospacedSystemFontOfSize:12 weight:NSFontWeightSemibold];
+	button.toolTip = NppL(tip);
+	[self styleSearchToggle:button];
+	return button;
+}
+
+- (void)styleSearchToggle:(NSButton *)button {
+	BOOL on = button.state == NSControlStateValueOn;
+	NSColor *color = on ? NSColor.controlAccentColor : NSColor.secondaryLabelColor;
+	NSMutableParagraphStyle *centred = [NSMutableParagraphStyle new];
+	centred.alignment = NSTextAlignmentCenter;
+	NSDictionary *attributes = @{NSFontAttributeName: button.font, NSForegroundColorAttributeName: color, NSParagraphStyleAttributeName: centred};
+	NSMutableAttributedString *title = [[NSMutableAttributedString alloc] initWithString:button.title attributes:attributes];
+	if ([button.title isEqualToString:@"ab"]) {
+		[title addAttribute:NSUnderlineStyleAttributeName value:@(NSUnderlineStyleSingle) range:NSMakeRange(0, title.length)];
+	}
+	button.attributedTitle = title;
+	button.attributedAlternateTitle = title;
+	button.layer.backgroundColor = on ? [NSColor.controlAccentColor colorWithAlphaComponent:0.16].CGColor : NSColor.clearColor.CGColor;
+	button.layer.borderWidth = on ? 1 : 0;
+	button.layer.borderColor = [NSColor.controlAccentColor colorWithAlphaComponent:0.5].CGColor;
+}
+
+- (void)searchToggleChanged:(NSButton *)sender {
+	[self styleSearchToggle:sender];
+}
+
 - (NSView *)buildResultsPanel {
 	NppChromeView *panel = [[NppChromeView alloc] initWithFrame:NSMakeRect(0, 0, 1100, 260)];
 	panel.owner = self;
@@ -2441,51 +3456,77 @@ static void HostStatus(NppMacHost *host, const char *text) {
 	panel.autoresizesSubviews = NO;
 	panel.wantsLayer = YES;
 	panel.layer.masksToBounds = YES;
-	NSTextField *findLabel = [NSTextField labelWithString:@"Find"];
+	NSTextField *findLabel = [NSTextField labelWithString:NppL(@"Find in Files")];
+	findLabel.font = [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold];
 	findLabel.tag = 31;
-	_filesQuery = [[NSTextField alloc] initWithFrame:NSZeroRect];
-	_filesQuery.placeholderString = @"Find what";
+	NSSearchField *query = [[NSSearchField alloc] initWithFrame:NSZeroRect];
+	query.sendsWholeSearchString = YES;
+	query.sendsSearchStringImmediately = NO;
+	_filesQuery = query;
+	_filesQuery.placeholderString = NppL(@"Find");
 	_filesQuery.target = self;
 	_filesQuery.action = @selector(runFindInFiles:);
 	_filesQuery.tag = 21;
-	NSTextField *replaceLabel = [NSTextField labelWithString:@"Replace"];
+	NSTextField *replaceLabel = [NSTextField labelWithString:@""];
 	replaceLabel.tag = 32;
+	replaceLabel.hidden = YES;
 	_filesReplace = [[NSTextField alloc] initWithFrame:NSZeroRect];
-	_filesReplace.placeholderString = @"Replace with";
+	_filesReplace.bezelStyle = NSTextFieldRoundedBezel;
+	_filesReplace.placeholderString = NppL(@"Replace");
 	_filesReplace.tag = 22;
-	NSTextField *filterLabel = [NSTextField labelWithString:@"Filters"];
+	NSTextField *filterLabel = [NSTextField labelWithString:NppL(@"Files")];
+	filterLabel.textColor = NSColor.secondaryLabelColor;
+	filterLabel.alignment = NSTextAlignmentRight;
 	filterLabel.tag = 33;
 	_filesFilters = [[NSTextField alloc] initWithFrame:NSZeroRect];
+	_filesFilters.bezelStyle = NSTextFieldRoundedBezel;
 	_filesFilters.stringValue = @"*.*";
+	_filesFilters.placeholderString = @"*.txt *.md";
+	_filesFilters.toolTip = NppL(@"File name patterns, separated by spaces");
 	_filesFilters.tag = 23;
-	NSTextField *dirLabel = [NSTextField labelWithString:@"Directory"];
+	NSImageView *dirLabel = [NSImageView imageViewWithImage:NppTintedSymbol(@"folder", NSColor.secondaryLabelColor)];
 	dirLabel.tag = 34;
 	_filesDirectory = [[NSTextField alloc] initWithFrame:NSZeroRect];
-	_filesDirectory.placeholderString = @"Folder to search";
+	_filesDirectory.bezelStyle = NSTextFieldRoundedBezel;
+	_filesDirectory.placeholderString = NppL(@"Folder to search");
+	_filesDirectory.font = [NSFont monospacedSystemFontOfSize:11.5 weight:NSFontWeightRegular];
+	_filesDirectory.lineBreakMode = NSLineBreakByTruncatingHead;
 	_filesDirectory.tag = 24;
-	NSButton *browse = [self button:@"Browse…" action:@selector(browseFindDirectory:) frame:NSZeroRect];
+	NSButton *browse = [self button:@"" action:@selector(browseFindDirectory:) frame:NSZeroRect];
+	browse.image = [NSImage imageWithSystemSymbolName:@"ellipsis" accessibilityDescription:NppL(@"Browse…")];
+	browse.bezelStyle = NSBezelStyleRounded;
+	browse.toolTip = NppL(@"Choose a folder…");
 	browse.tag = 28;
 	NSButton *findAll = [self button:@"Find All" action:@selector(runFindInFiles:) frame:NSZeroRect];
+	findAll.image = [NSImage imageWithSystemSymbolName:@"magnifyingglass" accessibilityDescription:nil];
+	findAll.imagePosition = NSImageLeading;
 	findAll.tag = 25;
-	NSButton *replaceFiles = [self button:@"Replace in Files" action:@selector(runReplaceInFiles:) frame:NSZeroRect];
+	NSButton *replaceFiles = [self button:@"Replace All" action:@selector(runReplaceInFiles:) frame:NSZeroRect];
+	replaceFiles.image = [NSImage imageWithSystemSymbolName:@"arrow.2.squarepath" accessibilityDescription:nil];
+	replaceFiles.imagePosition = NSImageLeading;
+	replaceFiles.toolTip = NppL(@"Replace in Files");
 	replaceFiles.tag = 26;
-	NSButton *close = [self button:@"Close" action:@selector(hideFindInFiles:) frame:NSZeroRect];
+	NSButton *close = [self button:@"" action:@selector(hideFindInFiles:) frame:NSZeroRect];
+	close.image = [NSImage imageWithSystemSymbolName:@"xmark" accessibilityDescription:NppL(@"Close")];
+	close.bordered = NO;
+	close.contentTintColor = NSColor.secondaryLabelColor;
+	close.toolTip = NppL(@"Close");
 	close.tag = 27;
-	_filesCase = [self check:@"Match case" frame:NSZeroRect];
-	_filesWord = [self check:@"Whole word" frame:NSZeroRect];
-	_filesRegex = [self check:@"Regex" frame:NSZeroRect];
-	_filesSubfolders = [self check:@"In subfolders" frame:NSZeroRect];
+	_filesCase = [self searchToggle:@"Aa" tip:@"Match case"];
+	_filesWord = [self searchToggle:@"ab" tip:@"Whole word"];
+	_filesRegex = [self searchToggle:@".*" tip:@"Regular expression"];
+	_filesSubfolders = [self check:NppL(@"Subfolders") frame:NSZeroRect];
 	_filesSubfolders.state = NSControlStateValueOn;
 	_findProgress = [[NSProgressIndicator alloc] initWithFrame:NSZeroRect];
 	_findProgress.style = NSProgressIndicatorStyleBar;
 	_findProgress.indeterminate = YES;
 	_findProgress.displayedWhenStopped = NO;
 	_findProgress.controlSize = NSControlSizeSmall;
-	_findProgressLabel = [NSTextField labelWithString:@""];
-	_findProgressLabel.font = [NSFont systemFontOfSize:11];
+	_findProgressLabel = [NSTextField labelWithString:NppL(@"Type what to find and press Return.")];
+	_findProgressLabel.font = [NSFont systemFontOfSize:11.5];
+	_findProgressLabel.textColor = NSColor.secondaryLabelColor;
 	_findProgressLabel.lineBreakMode = NSLineBreakByTruncatingMiddle;
 	_findProgressLabel.tag = 35;
-	_findProgressLabel.hidden = YES;
 	_findCancel = [self button:@"Cancel" action:@selector(cancelFindInFiles:) frame:NSZeroRect];
 	_findCancel.tag = 29;
 	_findCancel.hidden = YES;
@@ -2496,9 +3537,10 @@ static void HostStatus(NppMacHost *host, const char *text) {
 	_resultsTable = [[NSTableView alloc] initWithFrame:NSZeroRect];
 	_resultsTable.style = NSTableViewStyleFullWidth;
 	_resultsTable.columnAutoresizingStyle = NSTableViewNoColumnAutoresizing;
-	_resultsTable.gridStyleMask = NSTableViewSolidHorizontalGridLineMask;
-	_resultsTable.gridColor = NSColor.separatorColor;
-	_resultsTable.intercellSpacing = NSMakeSize(6, 1);
+	_resultsTable.gridStyleMask = NSTableViewGridNone;
+	_resultsTable.usesAlternatingRowBackgroundColors = YES;
+	_resultsTable.rowHeight = 22;
+	_resultsTable.intercellSpacing = NSMakeSize(8, 0);
 	NSTableColumn *closeColumn = [[NSTableColumn alloc] initWithIdentifier:@"close"];
 	closeColumn.title = @"";
 	closeColumn.width = 28;
@@ -2511,16 +3553,18 @@ static void HostStatus(NppMacHost *host, const char *text) {
 	closeCell.bezelStyle = NSBezelStyleInline;
 	closeCell.bordered = NO;
 	closeCell.imagePosition = NSNoImage;
-	closeCell.title = @"×";
-	closeCell.font = [NSFont systemFontOfSize:15 weight:NSFontWeightSemibold];
+	closeCell.attributedTitle = [[NSAttributedString alloc] initWithString:@"×" attributes:@{NSFontAttributeName: [NSFont systemFontOfSize:14], NSForegroundColorAttributeName: NSColor.tertiaryLabelColor}];
 	closeCell.target = self;
 	closeCell.action = @selector(closeSearchHit:);
 	closeColumn.dataCell = closeCell;
 	[_resultsTable addTableColumn:closeColumn];
-	for (NSArray *columnInfo in @[@[@"file", @"Path", @520], @[@"line", @"Line", @60], @[@"text", @"Text", @480]]) {
+	for (NSArray *columnInfo in @[@[@"file", @"File", @300], @[@"line", @"Line", @56], @[@"text", @"Text", @700]]) {
 		NSTableColumn *column = [[NSTableColumn alloc] initWithIdentifier:columnInfo[0]];
-		column.title = columnInfo[1];
+		column.title = NppL(columnInfo[1]);
 		column.width = [columnInfo[2] doubleValue];
+		if ([columnInfo[0] isEqualToString:@"line"]) {
+			column.headerCell.alignment = NSTextAlignmentRight;
+		}
 		column.minWidth = [columnInfo[0] isEqualToString:@"line"] ? 48 : 120;
 		column.resizingMask = NSTableColumnUserResizingMask;
 		[_resultsTable addTableColumn:column];
@@ -2547,33 +3591,106 @@ static void HostStatus(NppMacHost *host, const char *text) {
 
 - (void)layoutFindBar {
 	NSView *bar = _workspace.findBar;
-	CGFloat width = MAX(640, bar.bounds.size.width);
-	CGFloat field = MAX(140, MIN(360, width - 600));
-	_findField.frame = NSMakeRect(8, 58, field, 24);
-	_replaceField.frame = NSMakeRect(8, 18, field, 24);
-	CGFloat x = NSMaxX(_findField.frame) + 8;
-	NSArray *buttons = @[
-		@[@11, @72],
-		@[@12, @88],
-		@[@13, @84],
-		@[@14, @108],
-		@[@15, @80]
-	];
-	for (NSArray *info in buttons) {
-		NSView *button = [self chromeTagged:[info[0] integerValue] in:bar];
-		button.frame = NSMakeRect(x, 58, [info[1] doubleValue], 24);
-		x += [info[1] doubleValue] + 6;
-	}
+	BOOL expanded = _findExpanded;
+	_workspace.findCardWidth = expanded ? 560 : 460;
+	_workspace.findCardHeight = expanded ? 124 : 48;
+	CGFloat width = bar.bounds.size.width;
+	CGFloat height = bar.bounds.size.height;
+	CGFloat rowY = height - 40;
 	NSView *findClose = [self chromeTagged:16 in:bar];
-	findClose.frame = NSMakeRect(width - 36, 58, 28, 24);
-	x = NSMaxX(_replaceField.frame) + 8;
+	findClose.frame = NSMakeRect(width - 34, rowY + 4, 24, 24);
+	NSView *expand = [self chromeTagged:18 in:bar];
+	expand.frame = NSMakeRect(NSMinX(findClose.frame) - 30, rowY + 4, 24, 24);
+	((NSButton *)expand).contentTintColor = expanded ? NSColor.controlAccentColor : NSColor.secondaryLabelColor;
+	NSView *next = [self chromeTagged:11 in:bar];
+	next.frame = NSMakeRect(NSMinX(expand.frame) - 32, rowY + 4, 24, 24);
+	NSView *previous = [self chromeTagged:12 in:bar];
+	previous.frame = NSMakeRect(NSMinX(next.frame) - 30, rowY + 4, 24, 24);
+	CGFloat fieldWidth = MAX(120, NSMinX(previous.frame) - 10 - 10);
+	_findField.frame = NSMakeRect(10, rowY + 2, fieldWidth, 28);
+	_findCount.frame = NSMakeRect(NSMaxX(_findField.frame) - 92, rowY + 8, 64, 16);
+	[bar addSubview:_findCount positioned:NSWindowAbove relativeTo:_findField];
+	_replaceField.hidden = !expanded;
+	for (NSNumber *tag in @[@13, @14, @15]) {
+		[self chromeTagged:tag.integerValue in:bar].hidden = !expanded;
+	}
+	for (NSButton *box in @[_matchCase, _wholeWord, _regex, _wrap, _dotAll]) {
+		box.hidden = !expanded;
+	}
+	if (!expanded) {
+		return;
+	}
+	CGFloat replaceY = rowY - 38;
+	CGFloat x = width - 10;
+	for (NSNumber *tag in @[@15, @14, @13]) {
+		NSButton *button = (NSButton *)[self chromeTagged:tag.integerValue in:bar];
+		[button sizeToFit];
+		CGFloat buttonWidth = ceil(NSWidth(button.frame)) + 8;
+		x -= buttonWidth;
+		button.frame = NSMakeRect(x, replaceY + 4, buttonWidth, 24);
+		x -= 4;
+	}
+	_replaceField.frame = NSMakeRect(10, replaceY + 3, MAX(100, x - 16), 26);
+	x = 12;
 	for (NSButton *box in @[_matchCase, _wholeWord, _regex, _wrap, _dotAll]) {
 		[box sizeToFit];
 		NSRect frame = box.frame;
-		frame.origin = NSMakePoint(x, 16);
-		frame.size.height = 24;
+		frame.origin = NSMakePoint(x, 10);
+		frame.size.height = 20;
 		box.frame = frame;
-		x += frame.size.width + 8;
+		x += frame.size.width + 10;
+	}
+}
+
+- (void)toggleFindExpanded:(id)sender {
+	(void)sender;
+	_findExpanded = !_findExpanded;
+	[self layoutFindBar];
+	[_workspace layoutPanes];
+	[self layoutFindBar];
+	if (_findExpanded) {
+		[_window makeFirstResponder:_replaceField];
+	}
+}
+
+- (void)updateFindCount {
+	ScintillaView *editor = [self activeEditor];
+	NSString *query = _findField.stringValue;
+	if (!editor || query.length == 0 || !_workspace.findVisible) {
+		_findCount.stringValue = @"";
+		return;
+	}
+	NSData *bytes = [query dataUsingEncoding:NSUTF8StringEncoding];
+	long length = [editor message:SCI_GETLENGTH];
+	long selectionStart = [editor message:SCI_GETSELECTIONSTART];
+	long savedStart = [editor message:SCI_GETTARGETSTART];
+	long savedEnd = [editor message:SCI_GETTARGETEND];
+	[editor message:SCI_SETSEARCHFLAGS wParam:(uptr_t)NppSearchFlags([self searchFlags]) lParam:0];
+	long position = 0;
+	long total = 0;
+	long current = 0;
+	while (position <= length && total < 9999) {
+		[editor message:SCI_SETTARGETSTART wParam:(uptr_t)position lParam:0];
+		[editor message:SCI_SETTARGETEND wParam:(uptr_t)length lParam:0];
+		long found = [editor message:SCI_SEARCHINTARGET wParam:(uptr_t)bytes.length lParam:(sptr_t)bytes.bytes];
+		if (found < 0) {
+			break;
+		}
+		total++;
+		if (found == selectionStart) {
+			current = total;
+		}
+		long end = [editor message:SCI_GETTARGETEND];
+		position = end > found ? end : found + 1;
+	}
+	[editor message:SCI_SETTARGETSTART wParam:(uptr_t)savedStart lParam:0];
+	[editor message:SCI_SETTARGETEND wParam:(uptr_t)savedEnd lParam:0];
+	if (total == 0) {
+		_findCount.stringValue = NppL(@"No results");
+	} else if (current > 0) {
+		_findCount.stringValue = [NSString stringWithFormat:@"%ld %@ %ld", current, NppL(@"of"), total];
+	} else {
+		_findCount.stringValue = [NSString stringWithFormat:@"%ld", total];
 	}
 }
 
@@ -2581,45 +3698,50 @@ static void HostStatus(NppMacHost *host, const char *text) {
 	NSView *panel = _resultsPanel;
 	CGFloat width = MAX(640, panel.bounds.size.width);
 	CGFloat height = panel.bounds.size.height;
-	NSView *findLabel = [self chromeTagged:31 in:panel];
-	NSView *replaceLabel = [self chromeTagged:32 in:panel];
+	CGFloat margin = 14;
+	CGFloat row = 26;
+	// Header: title on the left, close on the right.
+	[self chromeTagged:31 in:panel].frame = NSMakeRect(margin, height - 30, 200, 18);
+	[self chromeTagged:27 in:panel].frame = NSMakeRect(width - margin - 22, height - 32, 22, 22);
+	// Fields take what is left after the option toggles and the buttons, up to 720 pt.
+	CGFloat toggles = 3 * 28;
+	CGFloat buttons = 128;
+	CGFloat field = MIN(720, MAX(220, width - margin * 2 - toggles - buttons - 16 - 300));
+	CGFloat y1 = height - 40 - row;
+	_filesQuery.frame = NSMakeRect(margin, y1, field, row);
+	CGFloat x = NSMaxX(_filesQuery.frame) + 6;
+	for (NSButton *toggle in @[_filesCase, _filesWord, _filesRegex]) {
+		toggle.frame = NSMakeRect(x, y1 + 1, 26, 24);
+		x += 28;
+	}
+	CGFloat buttonX = x + 6;
+	[self chromeTagged:25 in:panel].frame = NSMakeRect(buttonX, y1, buttons, row);
+	CGFloat y2 = y1 - row - 8;
+	_filesReplace.frame = NSMakeRect(margin, y2, field, row);
+	[self chromeTagged:26 in:panel].frame = NSMakeRect(buttonX, y2, buttons, row);
+	// Where to look: folder, file patterns, subfolders.
+	CGFloat y3 = y2 - row - 8;
+	[self chromeTagged:34 in:panel].frame = NSMakeRect(margin, y3 + 5, 18, 16);
+	_filesDirectory.frame = NSMakeRect(margin + 24, y3, field - 24, row);
+	[self chromeTagged:28 in:panel].frame = NSMakeRect(NSMaxX(_filesDirectory.frame) + 6, y3, 32, row);
 	NSView *filterLabel = [self chromeTagged:33 in:panel];
-	NSView *dirLabel = [self chromeTagged:34 in:panel];
-	findLabel.frame = NSMakeRect(8, height - 28, 36, 20);
-	CGFloat queryX = 48;
-	CGFloat buttonWidth = 90 + 130 + 70 + 16;
-	CGFloat field = MAX(120, (width - queryX - buttonWidth - 90) / 2);
-	_filesQuery.frame = NSMakeRect(queryX, height - 32, field, 24);
-	replaceLabel.frame = NSMakeRect(NSMaxX(_filesQuery.frame) + 8, height - 28, 58, 20);
-	_filesReplace.frame = NSMakeRect(NSMaxX(replaceLabel.frame) + 4, height - 32, field, 24);
-	CGFloat x = NSMaxX(_filesReplace.frame) + 8;
-	[self chromeTagged:25 in:panel].frame = NSMakeRect(x, height - 32, 90, 24);
-	[self chromeTagged:26 in:panel].frame = NSMakeRect(x + 96, height - 32, 130, 24);
-	[self chromeTagged:27 in:panel].frame = NSMakeRect(x + 232, height - 32, 70, 24);
-	filterLabel.frame = NSMakeRect(8, height - 60, 48, 20);
-	_filesFilters.frame = NSMakeRect(60, height - 64, 140, 24);
-	dirLabel.frame = NSMakeRect(208, height - 60, 64, 20);
-	_filesDirectory.frame = NSMakeRect(276, height - 64, MAX(160, width - 276 - 100), 24);
-	[self chromeTagged:28 in:panel].frame = NSMakeRect(NSMaxX(_filesDirectory.frame) + 8, height - 64, 84, 24);
-	x = 8;
-	for (NSButton *box in @[_filesCase, _filesWord, _filesRegex, _filesSubfolders]) {
-		[box sizeToFit];
-		NSRect frame = box.frame;
-		frame.origin = NSMakePoint(x, height - 96);
-		frame.size.height = 24;
-		box.frame = frame;
-		x += frame.size.width + 10;
-	}
+	filterLabel.frame = NSMakeRect(buttonX - 4, y3 + 4, 40, 18);
+	_filesFilters.frame = NSMakeRect(NSMaxX(filterLabel.frame) + 6, y3, MAX(80, buttons - 46 + 60), row);
+	[_filesSubfolders sizeToFit];
+	_filesSubfolders.frame = NSMakeRect(NSMaxX(_filesFilters.frame) + 12, y3 + 2, _filesSubfolders.frame.size.width, 22);
+	// Summary line, with progress and Cancel while a search runs.
 	BOOL searching = _findCancel && !_findCancel.hidden;
-	CGFloat form = searching ? 148 : 112;
+	CGFloat y4 = y3 - 28;
 	_findProgress.hidden = !searching;
-	_findProgressLabel.hidden = !searching;
+	_findProgressLabel.hidden = NO;
+	CGFloat labelRight = width - margin;
 	if (searching) {
-		_findCancel.frame = NSMakeRect(width - 92, height - 136, 80, 24);
-		_findProgress.frame = NSMakeRect(8, height - 128, 140, 12);
-		_findProgressLabel.frame = NSMakeRect(156, height - 136, MAX(80, width - 256), 22);
+		_findCancel.frame = NSMakeRect(width - margin - 76, y4 - 2, 76, 24);
+		_findProgress.frame = NSMakeRect(NSMinX(_findCancel.frame) - 128, y4 + 5, 120, 10);
+		labelRight = NSMinX(_findProgress.frame) - 8;
 	}
-	_resultsScroll.frame = NSMakeRect(0, 0, width, MAX(40, height - form));
+	_findProgressLabel.frame = NSMakeRect(margin, y4, MAX(80, labelRight - margin), 18);
+	_resultsScroll.frame = NSMakeRect(0, 0, width, MAX(40, y4 - 8));
 }
 
 - (void)installWindowMenuBar {
@@ -2641,6 +3763,7 @@ static void HostStatus(NppMacHost *host, const char *text) {
 		NSPopUpButton *button = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:YES];
 		button.bordered = NO;
 		button.font = [NSFont menuFontOfSize:13];
+		((NSPopUpButtonCell *)button.cell).arrowPosition = NSPopUpNoArrow;
 		NSMenu *menu = [[NSMenu alloc] initWithTitle:title];
 		[menu addItem:[[NSMenuItem alloc] initWithTitle:title action:nil keyEquivalent:@""]];
 		for (NSMenuItem *item in top.submenu.itemArray) {
@@ -2649,10 +3772,8 @@ static void HostStatus(NppMacHost *host, const char *text) {
 		}
 		DisableKeyEquivalentSearch(menu);
 		button.menu = menu;
-		[button sizeToFit];
-		NSRect frame = button.frame;
-		frame.origin = NSMakePoint(x, 1);
-		frame.size.height = 24;
+		CGFloat titleWidth = ceil([title sizeWithAttributes:@{NSFontAttributeName: button.font}].width);
+		NSRect frame = NSMakeRect(x, 1, titleWidth + 24, 24);
 		button.frame = frame;
 		[_menuBar addSubview:button];
 		x += frame.size.width + 2;
@@ -2745,6 +3866,13 @@ static NSString *NppMenuSymbol(NSString *title) {
 			@"Previous Bookmark": @"bookmark",
 			@"Previous Tab": @"chevron.left",
 			@"Print…": @"printer",
+			@"Export Preview as PDF…": @"doc.richtext",
+			@"Export Preview as HTML…": @"chevron.left.forwardslash.chevron.right",
+			@"Format Markdown Table": @"tablecells",
+			@"Command Palette…": @"command",
+			@"Browse Versions…": @"clock.arrow.circlepath",
+			@"Share…": @"square.and.arrow.up",
+			@"Show Git Changes": @"arrow.triangle.branch",
 			@"Quit Simeiomatarion": @"power",
 			@"Read-Only": @"lock",
 			@"Record": @"record.circle",
@@ -2788,6 +3916,7 @@ static NSString *NppMenuSymbol(NSString *title) {
 			@"Stop tail -f": @"text.append",
 			@"Summary…": @"list.bullet",
 			@"Sync Scrolling": @"arrow.up.and.down",
+			@"Load Remote Content in Previews": @"network",
 			@"System": @"circle.lefthalf.filled",
 			@"TAB to Space": @"arrow.left.and.right",
 			@"Tail": @"text.append",
@@ -2882,6 +4011,36 @@ static NSString *NppMenuSymbol(NSString *title) {
 	[self refreshStatus];
 }
 
+// Shortcut hints in the search fields follow the shortcuts as set in Preferences.
+- (void)refreshShortcutHints {
+	NSSearchField *search = [_toolbar viewWithTag:701];
+	NSString *files = NppShortcutGlyphs([_settings shortcutForCommand:@"findInFiles"]);
+	if ([search isKindOfClass:[NSSearchField class]]) {
+		search.placeholderString = files.length ? [NSString stringWithFormat:@"%@ (%@)", NppL(@"Search in files"), files] : NppL(@"Search in files");
+	}
+	NSString *filter = NppShortcutGlyphs([_settings shortcutForCommand:@"folderFilter"]);
+	if (_folderFindField) {
+		_folderFindField.placeholderString = filter.length ? [NSString stringWithFormat:@"%@ (%@)", NppL(@"Filter files"), filter] : NppL(@"Filter files");
+	}
+	NSString *quick = NppShortcutGlyphs([_settings shortcutForCommand:@"quickOpen"]);
+	if (_quickOpenField) {
+		_quickOpenField.placeholderString = NppL(@"Go to a file in the folder, an open tab or a recent file");
+	}
+	(void)quick;
+}
+
+- (void)focusFolderFilter:(id)sender {
+	(void)sender;
+	if (_folderRoot.length == 0) {
+		[self openFolder:nil];
+		return;
+	}
+	if (!(_workspace.sidebarVisible && _sidebarPage == 0)) {
+		[self showSidebarPage:0];
+	}
+	[_window makeFirstResponder:_folderFindField];
+}
+
 - (void)buildMenus {
 	NSMenu *bar = [NSMenu new];
 	NSMenu *appMenu = [[NSMenu alloc] initWithTitle:@"Simeiomatarion"];
@@ -2889,6 +4048,13 @@ static NSString *NppMenuSymbol(NSString *title) {
 	[appMenu addItem:[self item:@"Acknowledgements…" action:@selector(showAcknowledgements:) command:nil]];
 	[appMenu addItem:[NSMenuItem separatorItem]];
 	[appMenu addItem:[self item:@"Preferences…" action:@selector(showPreferences:) command:@"preferences"]];
+	[appMenu addItem:[self item:@"Default App for File Types…" action:@selector(showDefaultApps:) command:nil]];
+	[appMenu addItem:[NSMenuItem separatorItem]];
+	NSMenuItem *servicesItem = [[NSMenuItem alloc] initWithTitle:NppL(@"Services") action:nil keyEquivalent:@""];
+	NSMenu *services = [[NSMenu alloc] initWithTitle:NppL(@"Services")];
+	servicesItem.submenu = services;
+	NSApp.servicesMenu = services;
+	[appMenu addItem:servicesItem];
 	[appMenu addItem:[NSMenuItem separatorItem]];
 	NSMenuItem *quit = [[NSMenuItem alloc] initWithTitle:@"Quit Simeiomatarion" action:@selector(terminate:) keyEquivalent:@"q"];
 	quit.keyEquivalentModifierMask = NSEventModifierFlagCommand;
@@ -2899,7 +4065,7 @@ static NSString *NppMenuSymbol(NSString *title) {
 	[bar addItem:appItem];
 
 	NSMenu *file = [NSMenu new];
-	file.title = @"File";
+	file.title = NppL(@"File");
 	[file addItem:[self item:@"New" action:@selector(newDocument:) command:@"new"]];
 	if (!SIMEIO_APP_STORE) {
 		// New windows run as a second app instance, which the App Store flavour does not allow.
@@ -2922,8 +4088,12 @@ static NSString *NppMenuSymbol(NSString *title) {
 	[file addItem:[self item:@"Close All but Active" action:@selector(closeOtherDocuments:) command:nil]];
 	[file addItem:[NSMenuItem separatorItem]];
 	[file addItem:[self item:@"Print…" action:@selector(printDocument:) command:@"print"]];
+	[file addItem:[self item:@"Export Preview as PDF…" action:@selector(exportPreviewPDF:) command:@"exportPDF"]];
+	[file addItem:[self item:@"Export Preview as HTML…" action:@selector(exportPreviewHTML:) command:nil]];
+	[file addItem:[self item:@"Browse Versions…" action:@selector(browseVersions:) command:nil]];
+	[file addItem:[self item:@"Share…" action:@selector(shareDocument:) command:nil]];
 	NSMenu *recent = [NSMenu new];
-	recent.title = @"Open Recent";
+	recent.title = NppL(@"Open Recent");
 	NSArray *paths = [[NSUserDefaults standardUserDefaults] arrayForKey:@"recentFiles"];
 	if (paths.count == 0) {
 		NSMenuItem *none = [[NSMenuItem alloc] initWithTitle:NppL(@"No recent files") action:nil keyEquivalent:@""];
@@ -2939,7 +4109,7 @@ static NSString *NppMenuSymbol(NSString *title) {
 		[self applyMenuIcon:@"doc" toItem:item];
 		[recent addItem:item];
 	}
-	NSMenuItem *recentItem = [[NSMenuItem alloc] initWithTitle:@"Open Recent" action:nil keyEquivalent:@""];
+	NSMenuItem *recentItem = [[NSMenuItem alloc] initWithTitle:NppL(@"Open Recent") action:nil keyEquivalent:@""];
 	recentItem.submenu = recent;
 	[self applyMenuIcon:NppMenuSymbol(@"Open Recent") toItem:recentItem];
 	[file addItem:recentItem];
@@ -2959,14 +4129,14 @@ static NSString *NppMenuSymbol(NSString *title) {
 		[self applyMenuIcon:@"archivebox" toItem:item];
 		[sessions addItem:item];
 	}
-	NSMenuItem *sessionItem = [[NSMenuItem alloc] initWithTitle:@"Sessions" action:nil keyEquivalent:@""];
+	NSMenuItem *sessionItem = [[NSMenuItem alloc] initWithTitle:NppL(@"Sessions") action:nil keyEquivalent:@""];
 	sessionItem.submenu = sessions;
 	[self applyMenuIcon:NppMenuSymbol(@"Sessions") toItem:sessionItem];
 	[file addItem:sessionItem];
 	[self addMenu:file title:@"File" to:bar];
 
 	NSMenu *edit = [NSMenu new];
-	edit.title = @"Edit";
+	edit.title = NppL(@"Edit");
 	[edit addItem:[self item:@"Undo" action:@selector(undo:) command:@"undo"]];
 	[edit addItem:[self item:@"Redo" action:@selector(redo:) command:@"redo"]];
 	[edit addItem:[NSMenuItem separatorItem]];
@@ -2987,14 +4157,14 @@ static NSString *NppMenuSymbol(NSString *title) {
 	[lines addItem:[self actionItem:@"Sort Lines Ascending" action:@"sortAsc"]];
 	[lines addItem:[self actionItem:@"Sort Lines Descending" action:@"sortDesc"]];
 	[lines addItem:[self actionItem:@"Reverse Line Order" action:@"reverse"]];
-	NSMenuItem *lineItem = [[NSMenuItem alloc] initWithTitle:@"Line Operations" action:nil keyEquivalent:@""];
+	NSMenuItem *lineItem = [[NSMenuItem alloc] initWithTitle:NppL(@"Line Operations") action:nil keyEquivalent:@""];
 	lineItem.submenu = lines;
 	[self applyMenuIcon:NppMenuSymbol(@"Line Operations") toItem:lineItem];
 	[edit addItem:lineItem];
 	NSMenu *indent = [NSMenu new];
 	[indent addItem:[self actionItem:@"Increase Line Indent" action:@"indent"]];
 	[indent addItem:[self actionItem:@"Decrease Line Indent" action:@"outdent"]];
-	NSMenuItem *indentItem = [[NSMenuItem alloc] initWithTitle:@"Indent" action:nil keyEquivalent:@""];
+	NSMenuItem *indentItem = [[NSMenuItem alloc] initWithTitle:NppL(@"Indent") action:nil keyEquivalent:@""];
 	indentItem.submenu = indent;
 	[self applyMenuIcon:NppMenuSymbol(@"Indent") toItem:indentItem];
 	[edit addItem:indentItem];
@@ -3002,13 +4172,14 @@ static NSString *NppMenuSymbol(NSString *title) {
 	[convert addItem:[self actionItem:@"UPPERCASE" action:@"upper" command:@"upper"]];
 	[convert addItem:[self actionItem:@"lowercase" action:@"lower" command:@"lower"]];
 	[convert addItem:[self actionItem:@"iNVERT cASE" action:@"invert"]];
-	NSMenuItem *convertItem = [[NSMenuItem alloc] initWithTitle:@"Convert Case to" action:nil keyEquivalent:@""];
+	NSMenuItem *convertItem = [[NSMenuItem alloc] initWithTitle:NppL(@"Convert Case to") action:nil keyEquivalent:@""];
 	convertItem.submenu = convert;
 	[self applyMenuIcon:NppMenuSymbol(@"Convert Case to") toItem:convertItem];
 	[edit addItem:convertItem];
 	[edit addItem:[self actionItem:@"Toggle Line Comment" action:@"comment" command:@"comment"]];
 	[edit addItem:[self actionItem:@"Trim Trailing Space" action:@"trim"]];
 	[edit addItem:[self actionItem:@"TAB to Space" action:@"tabsToSpaces"]];
+	[edit addItem:[self item:@"Format Markdown Table" action:@selector(formatMarkdownTable:) command:@"formatTable"]];
 	[edit addItem:[NSMenuItem separatorItem]];
 	[edit addItem:[self actionItem:@"Insert Date Time" action:@"datetime"]];
 	[edit addItem:[self item:@"Copy Full File Path" action:@selector(copyFullPath:) command:nil]];
@@ -3069,13 +4240,15 @@ static NSString *NppMenuSymbol(NSString *title) {
 	[bookmarks addItem:[self actionItem:@"Previous Bookmark" action:@"bookmarkPrev" command:@"bookmarkPrev"]];
 	[bookmarks addItem:[self actionItem:@"Clear All Bookmarks" action:@"bookmarkClear"]];
 	[bookmarks addItem:[self actionItem:@"Remove Bookmarked Lines" action:@"bookmarkDelete"]];
-	NSMenuItem *bookmarkItem = [[NSMenuItem alloc] initWithTitle:@"Bookmark" action:nil keyEquivalent:@""];
+	NSMenuItem *bookmarkItem = [[NSMenuItem alloc] initWithTitle:NppL(@"Bookmark") action:nil keyEquivalent:@""];
 	bookmarkItem.submenu = bookmarks;
 	[self applyMenuIcon:NppMenuSymbol(@"Bookmark") toItem:bookmarkItem];
 	[search addItem:bookmarkItem];
 	[self addMenu:search title:@"Search" to:bar];
 
 	NSMenu *view = [NSMenu new];
+	[view addItem:[self item:@"Command Palette…" action:@selector(showCommandPalette:) command:@"commandPalette"]];
+	[view addItem:[NSMenuItem separatorItem]];
 	NSArray *appearances = @[@"System", @"White", @"Dark"];
 	for (NSInteger index = 0; index < 3; index++) {
 		NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:NppL(appearances[index]) action:@selector(chooseAppearance:) keyEquivalent:@""];
@@ -3117,17 +4290,38 @@ static NSString *NppMenuSymbol(NSString *title) {
 	[view addItem:[NSMenuItem separatorItem]];
 	[view addItem:[self item:@"Outline" action:@selector(showOutline:) command:@"outline"]];
 	[view addItem:[self item:@"Folder Sidebar" action:@selector(toggleFolderSidebar:) command:nil]];
+	[view addItem:[self item:@"Filter Files in Folder" action:@selector(focusFolderFilter:) command:@"folderFilter"]];
 	NSMenuItem *minimapItem = [self item:@"Minimap" action:@selector(toggleMinimap:) command:@"minimap"];
 	minimapItem.state = _settings.showMinimap ? NSControlStateValueOn : NSControlStateValueOff;
 	[view addItem:minimapItem];
-	NSMenuItem *previewItem = [self item:@"Preview" action:@selector(togglePreview:) command:@"preview"];
-	previewItem.state = _previewVisible ? NSControlStateValueOn : NSControlStateValueOff;
-	[view addItem:previewItem];
-	NSMenuItem *csvItem = [self item:@"CSV Table" action:@selector(toggleCsvTable:) command:nil];
-	NppOfficeRef *csvOffice = [self officeRefForDocument:[self currentDocument]];
-	csvItem.enabled = csvOffice.kind == NppOfficeKindCSV;
-	csvItem.state = csvOffice.kind == NppOfficeKindCSV && csvOffice.showTable ? NSControlStateValueOn : NSControlStateValueOff;
-	[view addItem:csvItem];
+	NSMenuItem *remoteItem = [self item:@"Load Remote Content in Previews" action:@selector(toggleRemotePreviewContent:) command:nil];
+	remoteItem.state = NppPreviewLoadsRemoteContent() ? NSControlStateValueOn : NSControlStateValueOff;
+	[view addItem:remoteItem];
+	NSMenuItem *gitItem = [self item:@"Show Git Changes" action:@selector(toggleGitChanges:) command:nil];
+	gitItem.state = _settings.gitChanges ? NSControlStateValueOn : NSControlStateValueOff;
+	gitItem.hidden = NppIsSandboxed();
+	[view addItem:gitItem];
+	NSInteger viewMode = [self viewModeForCurrentDocument];
+	NSArray *viewModes = @[@[@"Editor Only", @"previewEditor"], @[@"Editor and Preview", @"preview"], @[@"Preview Only", @"previewOnly"]];
+	for (NSInteger mode = 0; mode < (NSInteger)viewModes.count; mode++) {
+		NSMenuItem *modeItem = [self item:viewModes[mode][0] action:@selector(chooseViewMode:) command:viewModes[mode][1]];
+		modeItem.tag = mode;
+		modeItem.state = viewMode == mode ? NSControlStateValueOn : NSControlStateValueOff;
+		modeItem.enabled = [self currentPreviewKind] != NppPreviewKindNone;
+		[view addItem:modeItem];
+	}
+	NSMenu *sizes = [[NSMenu alloc] initWithTitle:NppL(@"Editor and Preview Sizes")];
+	NSArray *sizeChoices = @[@[@"Make the Editor Bigger", @"previewSmaller"], @[@"Equal Sizes", @"previewEqual"], @[@"Make the Preview Bigger", @"previewBigger"]];
+	for (NSInteger choice = 0; choice < (NSInteger)sizeChoices.count; choice++) {
+		NSMenuItem *sizeItem = [self item:sizeChoices[choice][0] action:@selector(resizePreviewSplit:) command:sizeChoices[choice][1]];
+		sizeItem.tag = choice;
+		sizeItem.enabled = _previewVisible && !_previewOnly;
+		[sizes addItem:sizeItem];
+	}
+	NSMenuItem *sizesItem = [[NSMenuItem alloc] initWithTitle:sizes.title action:nil keyEquivalent:@""];
+	sizesItem.submenu = sizes;
+	[self applyMenuIcon:@"rectangle.split.2x1" toItem:sizesItem];
+	[view addItem:sizesItem];
 	[view addItem:[self item:@"Clone Beside" action:@selector(cloneBeside:) command:@"clone"]];
 	[self addMenu:view title:@"View" to:bar];
 
@@ -3155,7 +4349,7 @@ static NSString *NppMenuSymbol(NSString *title) {
 		}
 		[group addItem:item];
 	}
-	NSMenuItem *sets = [[NSMenuItem alloc] initWithTitle:@"Character sets" action:nil keyEquivalent:@""];
+	NSMenuItem *sets = [[NSMenuItem alloc] initWithTitle:NppL(@"Character sets") action:nil keyEquivalent:@""];
 	sets.submenu = characterSets;
 	[self applyMenuIcon:NppMenuSymbol(@"Character sets") toItem:sets];
 	[encoding addItem:sets];
@@ -3277,9 +4471,11 @@ static NSString *NppMenuSymbol(NSString *title) {
 
 	NSMenu *settings = [NSMenu new];
 	[settings addItem:[self item:@"Preferences…" action:@selector(showPreferences:) command:@"preferences"]];
+	[settings addItem:[self item:@"Default App for File Types…" action:@selector(showDefaultApps:) command:nil]];
 	[self addMenu:settings title:@"Settings" to:bar];
 	NSApp.mainMenu = bar;
 	[self installWindowMenuBar];
+	[self refreshShortcutHints];
 }
 
 - (void)addMenu:(NSMenu *)menu title:(NSString *)title to:(NSMenu *)bar {
@@ -3329,6 +4525,7 @@ static NSString *NppMenuSymbol(NSString *title) {
 		[document applySettings:_settings dark:[self darkAppearance]];
 	}
 	[self layoutFolderSidebar];
+	[self reloadPreview];
 }
 
 - (void)addDocument:(DocumentTab *)document {
@@ -3456,6 +4653,12 @@ static NSString *NppMenuSymbol(NSString *title) {
 		view.onShowText = ^{
 			AppDelegate *strongSelf = weakSelf;
 			DocumentTab *strongDocument = weakDocument;
+			if (strongDocument && strongDocument == [strongSelf currentDocument]) {
+				// Same as choosing Editor Only, so the choice is remembered.
+				[strongSelf setViewMode:0];
+				[strongSelf->_window makeFirstResponder:strongDocument.editor];
+				return;
+			}
 			NppOfficeRef *current = [strongSelf officeRefForDocument:strongDocument];
 			current.showTable = NO;
 			NSInteger pane = [strongSelf paneIndexOfDocument:strongDocument];
@@ -3557,6 +4760,9 @@ static NSString *NppMenuSymbol(NSString *title) {
 	[_window makeFirstResponder:surface];
 	[self rebuildTabStrip];
 	[self refreshStatus];
+	// Right away, so the preview never shows the previous tab's page.
+	[NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(refreshLivePanels) object:nil];
+	[self refreshLivePanels];
 }
 
 - (void)noteTabDragStarted:(DocumentTab *)document {
@@ -3694,14 +4900,6 @@ static NSString *NppMenuSymbol(NSString *title) {
 	NSMutableArray<DocumentTab *> *sourceTabs = [self tabsForPane:source];
 	NSMutableArray<DocumentTab *> *destTabs = [self tabsForPane:pane];
 	if (!sourceTabs || !destTabs) {
-		return;
-	}
-	if (source != pane && sourceTabs.count == 1 && destTabs.count == 1) {
-		[_paneTabs exchangeObjectAtIndex:source withObjectAtIndex:pane];
-		[_paneDocuments exchangeObjectAtIndex:source withObjectAtIndex:pane];
-		[self relayoutPaneEditors];
-		[self showDocument:document inPane:pane];
-		[self saveSession];
 		return;
 	}
 	NSInteger from = [sourceTabs indexOfObject:document];
@@ -4033,14 +5231,20 @@ static NSString *NppMenuSymbol(NSString *title) {
 	if (!office) {
 		office = [NppOfficeRef new];
 		office.kind = NppOfficeKindCSV;
-		office.showTable = YES;
+		office.showTable = [self viewModeForKind:NppPreviewKindCSV] == 2;
 		[self rememberOffice:office forDocument:document];
 	}
-	NppCsvView *table = [self csvViewForDocument:document];
-	[table loadCsv:[document utf8Text] ?: @""];
-	if (!table.fitsInTable) {
-		office.showTable = NO;
-		[self setStatusText:@"This CSV is too large for the table."];
+	if (office.showTable) {
+		NppCsvView *table = [self csvViewForDocument:document];
+		[table loadCsv:[document utf8Text] ?: @""];
+		if (!table.fitsInTable) {
+			office.showTable = NO;
+			if (!_csvTooLarge) {
+				_csvTooLarge = [NSHashTable weakObjectsHashTable];
+			}
+			[_csvTooLarge addObject:document];
+			[self setStatusText:@"This CSV is too large for the table."];
+		}
 	}
 }
 
@@ -4064,12 +5268,20 @@ static NSString *NppMenuSymbol(NSString *title) {
 	document.encoding = decoded.encoding;
 	document.eolMode = decoded.eolMode;
 	NSString *text = [[NSString alloc] initWithBytes:decoded.utf8.data() length:decoded.utf8.size() encoding:NSUTF8StringEncoding] ?: @"";
+	document.largeFile = data.length >= kNppLargeFileBytes;
 	[self addDocument:document];
 	[document setUtf8Text:text];
 	NppUserLanguage *user = [_userLanguages languageForPath:path];
-	LangInfo *info = user ? [user langInfo] : [_catalog languageForPath:path sample:text];
-	[document applyLanguage:info dark:[self darkAppearance]];
+	LangInfo *info = document.largeFile ? [_catalog languageNamed:@"normal"] : (user ? [user langInfo] : [_catalog languageForPath:path sample:text]);
+	if (info) {
+		[document applyLanguage:info dark:[self darkAppearance]];
+	}
 	[document markClean];
+	if (document.largeFile) {
+		[self setStatusText:@"Large file: colouring, preview and outline are off."];
+	} else {
+		[self scheduleGitRefresh:document];
+	}
 	[self rememberPath:path];
 	[self noteDiskRevisionForDocument:document];
 	BOOL writable = [[NSFileManager defaultManager] isWritableFileAtPath:path];
@@ -4106,7 +5318,7 @@ static NSString *NppMenuSymbol(NSString *title) {
 		}
 	}
 	if (opened) {
-		[NSApp activateIgnoringOtherApps:YES];
+		NppActivateApp();
 		[_window makeKeyAndOrderFront:nil];
 	}
 	return opened;
@@ -4152,6 +5364,7 @@ static NSString *NppMenuSymbol(NSString *title) {
 	NSData *data = [NSData dataWithBytes:encoded.data() length:encoded.size()];
 	NppBeginAccess(path);
 	[self backupFileIfNeeded:path];
+	[self keepVersionOfFileAtPath:path];
 	NSError *writeError = nil;
 	BOOL written = [data writeToFile:path options:NSDataWritingAtomic error:&writeError];
 	if (!written && NppIsSandboxed()) {
@@ -4175,7 +5388,245 @@ static NSString *NppMenuSymbol(NSString *title) {
 	[document markClean];
 	[self rememberPath:path];
 	[self noteDiskRevisionForDocument:document];
+	[self scheduleGitRefresh:document];
 	return YES;
+}
+
+#pragma mark - Versions
+
+// Before a save replaces a file, its current contents become a version in the
+// system's version store (File > Browse Versions). At most one every 2 minutes.
+- (void)keepVersionOfFileAtPath:(NSString *)path {
+	if (path.length == 0 || ![[NSFileManager defaultManager] fileExistsAtPath:path]) {
+		return;
+	}
+	NSURL *url = [NSURL fileURLWithPath:path];
+	NSFileVersion *latest = [[NSFileVersion otherVersionsOfItemAtURL:url] sortedArrayUsingComparator:^NSComparisonResult(NSFileVersion *a, NSFileVersion *b) {
+		return [b.modificationDate compare:a.modificationDate];
+	}].firstObject;
+	if (latest && [NSDate.date timeIntervalSinceDate:latest.modificationDate] < 120 && [NSDate.date timeIntervalSinceDate:[[NSFileManager defaultManager] attributesOfItemAtPath:path error:nil].fileModificationDate ?: NSDate.distantPast] < 120) {
+		return;
+	}
+	[NSFileVersion addVersionOfItemAtURL:url withContentsOfURL:url options:0 error:nil];
+}
+
+- (void)browseVersions:(id)sender {
+	(void)sender;
+	DocumentTab *document = [self currentDocument];
+	if (document.path.length == 0) {
+		[self setStatusText:@"This document has not been saved."];
+		return;
+	}
+	NSURL *url = [NSURL fileURLWithPath:document.path];
+	NSArray<NSFileVersion *> *versions = [[NSFileVersion otherVersionsOfItemAtURL:url] sortedArrayUsingComparator:^NSComparisonResult(NSFileVersion *a, NSFileVersion *b) {
+		return [b.modificationDate compare:a.modificationDate];
+	}];
+	if (versions.count == 0) {
+		[self alert:@"There are no earlier versions of this file yet. A version is kept each time you save over it."];
+		return;
+	}
+	NSDateFormatter *format = [NSDateFormatter new];
+	format.dateStyle = NSDateFormatterMediumStyle;
+	format.timeStyle = NSDateFormatterMediumStyle;
+	NSPopUpButton *popup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(0, 0, 320, 26) pullsDown:NO];
+	for (NSFileVersion *version in versions) {
+		[popup addItemWithTitle:[format stringFromDate:version.modificationDate] ?: @"?"];
+	}
+	NSAlert *alert = [NSAlert new];
+	alert.messageText = NppL(@"Earlier versions");
+	alert.informativeText = [NSString stringWithFormat:NppL(@"%@ — choose a version to open it in a new tab."), document.displayName ?: @""];
+	alert.accessoryView = popup;
+	[alert addButtonWithTitle:NppL(@"Open")];
+	[alert addButtonWithTitle:NppL(@"Compare")];
+	[alert addButtonWithTitle:NppL(@"Cancel")];
+	NSModalResponse response = [alert runModal];
+	if (response == NSAlertThirdButtonReturn) {
+		return;
+	}
+	NSFileVersion *version = versions[(NSUInteger)MAX((NSInteger)0, popup.indexOfSelectedItem)];
+	NSData *data = [NSData dataWithContentsOfURL:version.URL];
+	if (!data) {
+		[self alert:@"That version could not be read."];
+		return;
+	}
+	DecodedBuffer decoded = DecodeBuffer((const uint8_t *)data.bytes, data.length);
+	NSString *text = [[NSString alloc] initWithBytes:decoded.utf8.data() length:decoded.utf8.size() encoding:NSUTF8StringEncoding] ?: @"";
+	DocumentTab *original = document;
+	DocumentTab *copy = [[DocumentTab alloc] initWithFrame:_tabs.bounds];
+	copy.displayName = [NSString stringWithFormat:@"%@ (%@)", document.displayName, popup.titleOfSelectedItem];
+	copy.encoding = decoded.encoding;
+	copy.eolMode = decoded.eolMode;
+	[self addDocument:copy];
+	[copy setUtf8Text:text];
+	LangInfo *info = [_catalog languageNamed:original.language] ?: [_catalog languageNamed:@"normal"];
+	if (info) {
+		[copy applyLanguage:info dark:[self darkAppearance]];
+	}
+	[copy markClean];
+	if (response == NSAlertSecondButtonReturn) {
+		[self compareDocument:copy withDocument:original];
+	}
+}
+
+#pragma mark - Share and Services
+
+// Shares the saved file, or the text of a document that has no file yet.
+- (void)shareDocument:(id)sender {
+	(void)sender;
+	DocumentTab *document = [self currentDocument];
+	if (!document) {
+		return;
+	}
+	NSArray *items = nil;
+	if (document.path.length && !document.dirty) {
+		items = @[[NSURL fileURLWithPath:document.path]];
+	} else {
+		NSString *selected = [self selectedTextOf:document];
+		items = @[selected.length ? selected : ([document utf8Text] ?: @"")];
+	}
+	NSSharingServicePicker *picker = [[NSSharingServicePicker alloc] initWithItems:items];
+	NSView *anchor = document.editor ?: _window.contentView;
+	NSRect rect = NSMakeRect(NSMaxX(anchor.bounds) - 40, anchor.isFlipped ? 4 : NSMaxY(anchor.bounds) - 24, 20, 20);
+	[picker showRelativeToRect:rect ofView:anchor preferredEdge:NSRectEdgeMinY];
+}
+
+- (NSString *)selectedTextOf:(DocumentTab *)document {
+	ScintillaView *editor = document.editor;
+	long start = [editor message:SCI_GETSELECTIONSTART];
+	long end = [editor message:SCI_GETSELECTIONEND];
+	if (end <= start) {
+		return @"";
+	}
+	std::string buffer((size_t)(end - start) + 1, '\0');
+	Sci_TextRangeFull range = {{start, end}, buffer.data()};
+	[editor message:SCI_GETTEXTRANGEFULL wParam:0 lParam:(sptr_t)&range];
+	return [[NSString alloc] initWithUTF8String:buffer.c_str()] ?: @"";
+}
+
+// System services (Services menu) work on the editor's selection.
+- (id)validRequestorForSendType:(NSPasteboardType)sendType returnType:(NSPasteboardType)returnType {
+	DocumentTab *document = [self currentDocument];
+	BOOL textOK = (!sendType || [sendType isEqualToString:NSPasteboardTypeString]) && (!returnType || [returnType isEqualToString:NSPasteboardTypeString]);
+	if (document && textOK && [_window.firstResponder isKindOfClass:[NSView class]] && [(NSView *)_window.firstResponder isDescendantOf:document.editor]) {
+		BOOL hasSelection = [self selectedTextOf:document].length > 0;
+		if ((!sendType || hasSelection) && (!returnType || document.editor.isEditable)) {
+			return self;
+		}
+	}
+	return nil;
+}
+
+- (BOOL)writeSelectionToPasteboard:(NSPasteboard *)pasteboard types:(NSArray<NSPasteboardType> *)types {
+	if (![types containsObject:NSPasteboardTypeString]) {
+		return NO;
+	}
+	NSString *text = [self selectedTextOf:[self currentDocument]];
+	if (!text.length) {
+		return NO;
+	}
+	[pasteboard clearContents];
+	return [pasteboard setString:text forType:NSPasteboardTypeString];
+}
+
+- (BOOL)readSelectionFromPasteboard:(NSPasteboard *)pasteboard {
+	NSString *text = [pasteboard stringForType:NSPasteboardTypeString];
+	DocumentTab *document = [self currentDocument];
+	if (!text || !document || !document.editor.isEditable) {
+		return NO;
+	}
+	[document.editor message:SCI_REPLACESEL wParam:0 lParam:(sptr_t)text.UTF8String];
+	return YES;
+}
+
+// Services > "New Simeiomatarion Document with Selection", from any app.
+- (void)newDocumentWithSelection:(NSPasteboard *)pasteboard userData:(NSString *)userData error:(NSString **)error {
+	(void)userData;
+	NSString *text = [pasteboard stringForType:NSPasteboardTypeString];
+	if (!text.length) {
+		if (error) {
+			*error = NppL(@"There was no text to open.");
+		}
+		return;
+	}
+	[self showEditorWindow];
+	[self newDocument:nil];
+	DocumentTab *document = [self currentDocument];
+	[document setUtf8Text:text];
+	LangInfo *info = [_catalog languageForPath:@"" sample:text];
+	if (info) {
+		[document applyLanguage:info dark:[self darkAppearance]];
+	}
+}
+
+#pragma mark - Git changes
+
+- (void)scheduleGitRefresh:(DocumentTab *)document {
+	if (!document.path.length || document.largeFile) {
+		return;
+	}
+	if (!_gitPending) {
+		_gitPending = [NSHashTable weakObjectsHashTable];
+	}
+	[_gitPending addObject:document];
+	[NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(flushGitRefresh) object:nil];
+	[self performSelector:@selector(flushGitRefresh) withObject:nil afterDelay:0.8];
+}
+
+- (void)flushGitRefresh {
+	NSArray<DocumentTab *> *pending = _gitPending.allObjects;
+	[_gitPending removeAllObjects];
+	for (DocumentTab *document in pending) {
+		NSUInteger generation = ++document.gitGeneration;
+		if (!_settings.gitChanges || document.largeFile) {
+			[self applyGitChanges:nil toDocument:document];
+			continue;
+		}
+		__weak DocumentTab *weakDocument = document;
+		__weak AppDelegate *weakSelf = self;
+		NppGitChangesForText(document.path, [document utf8Text], ^(NSArray<NSArray<NSNumber *> *> *changes) {
+			DocumentTab *strongDocument = weakDocument;
+			if (strongDocument && strongDocument.gitGeneration == generation) {
+				[weakSelf applyGitChanges:changes toDocument:strongDocument];
+			}
+		});
+	}
+}
+
+- (void)applyGitChanges:(NSArray<NSArray<NSNumber *> *> *)changes toDocument:(DocumentTab *)document {
+	NSMutableArray<ScintillaView *> *editors = [NSMutableArray arrayWithObject:document.editor];
+	if (document.existingMirror) {
+		[editors addObject:document.existingMirror];
+	}
+	for (ScintillaView *editor in editors) {
+		for (int marker = 21; marker <= 23; marker++) {
+			[editor message:SCI_MARKERDELETEALL wParam:(uptr_t)marker lParam:0];
+		}
+		if (!_settings.gitChanges) {
+			continue;
+		}
+		long lines = [editor message:SCI_GETLINECOUNT];
+		for (NSArray<NSNumber *> *change in changes) {
+			long line = MIN(change[0].longValue, lines - 1);
+			[editor message:SCI_MARKERADD wParam:(uptr_t)MAX(0L, line) lParam:21 + change[1].intValue];
+		}
+	}
+}
+
+- (void)toggleGitChanges:(id)sender {
+	(void)sender;
+	_settings.gitChanges = !_settings.gitChanges;
+	[_settings saveToURL:[SupportDirectory() URLByAppendingPathComponent:@"settings.json"] error:nil];
+	for (DocumentTab *document in _documents) {
+		if (_settings.gitChanges) {
+			[self scheduleGitRefresh:document];
+		} else {
+			[self applyGitChanges:nil toDocument:document];
+		}
+	}
+	if (_settings.gitChanges && !NppGitExecutable()) {
+		[self setStatusText:NppIsSandboxed() ? @"Git changes are not available in the App Store version." : @"Git was not found. Install the Command Line Tools or Homebrew git."];
+	}
+	[self buildMenus];
 }
 
 - (void)saveDocument:(id)sender {
@@ -4221,9 +5672,9 @@ static NSString *NppMenuSymbol(NSString *title) {
 
 - (NSView *)saveAsAccessoryForDocument:(DocumentTab *)document {
 	NSView *accessory = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 460, 68)];
-	NSTextField *typeLabel = [NSTextField labelWithString:@"File type:"];
+	NSTextField *typeLabel = [NSTextField labelWithString:NppL(@"File type:")];
 	typeLabel.frame = NSMakeRect(0, 38, 78, 20);
-	NSTextField *encodingLabel = [NSTextField labelWithString:@"Encoding:"];
+	NSTextField *encodingLabel = [NSTextField labelWithString:NppL(@"Encoding:")];
 	encodingLabel.frame = NSMakeRect(0, 8, 78, 20);
 	NSPopUpButton *types = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(82, 34, 370, 26) pullsDown:NO];
 	types.tag = 701;
@@ -4235,7 +5686,7 @@ static NSString *NppMenuSymbol(NSString *title) {
 		[encodings selectItemWithTag:kEncodingUTF8];
 	}
 
-	NSMenuItem *allFiles = [[NSMenuItem alloc] initWithTitle:@"All files (*.*)" action:nil keyEquivalent:@""];
+	NSMenuItem *allFiles = [[NSMenuItem alloc] initWithTitle:NppL(@"All files (*.*)") action:nil keyEquivalent:@""];
 	[types.menu addItem:allFiles];
 	NSString *currentExtension = document.displayName.pathExtension.lowercaseString;
 	NSMenuItem *matchingType = allFiles;
@@ -4372,12 +5823,12 @@ static NSString *NppMenuSymbol(NSString *title) {
 	NSString *list = [lines componentsJoinedByString:@"\n"];
 	alert.informativeText = [list stringByAppendingString:@"\n\nYou can turn off these prompts in Preferences."];
 	if (dirty.count > 0) {
-		[alert addButtonWithTitle:@"Save"];
-		[alert addButtonWithTitle:@"Don't Save"];
-		[alert addButtonWithTitle:@"Cancel"];
+		[alert addButtonWithTitle:NppL(@"Save")];
+		[alert addButtonWithTitle:NppL(@"Don't Save")];
+		[alert addButtonWithTitle:NppL(@"Cancel")];
 	} else {
-		[alert addButtonWithTitle:@"Close"];
-		[alert addButtonWithTitle:@"Cancel"];
+		[alert addButtonWithTitle:NppL(@"Close")];
+		[alert addButtonWithTitle:NppL(@"Cancel")];
 	}
 	NSModalResponse response = [alert runModal];
 	if (dirty.count == 0) {
@@ -4564,12 +6015,12 @@ static NSString *NppMenuSymbol(NSString *title) {
 		return;
 	}
 	NSAlert *alert = [NSAlert new];
-	alert.messageText = @"Column Editor";
-	alert.informativeText = @"Inserts this text at the start of each selected line. With no selection, the current line is used.";
+	alert.messageText = NppL(@"Column Editor");
+	alert.informativeText = NppL(@"Inserts this text at the start of each selected line. With no selection, the current line is used.");
 	NSTextField *field = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, 240, 24)];
 	alert.accessoryView = field;
-	[alert addButtonWithTitle:@"Insert"];
-	[alert addButtonWithTitle:@"Cancel"];
+	[alert addButtonWithTitle:NppL(@"Insert")];
+	[alert addButtonWithTitle:NppL(@"Cancel")];
 	if ([alert runModal] == NSAlertFirstButtonReturn) {
 		NppPrefixSelectedLines(document.editor, field.stringValue);
 	}
@@ -4661,6 +6112,7 @@ static NSString *NppMenuSymbol(NSString *title) {
 - (void)hideFind:(id)sender {
 	(void)sender;
 	_workspace.findVisible = NO;
+	_findExpanded = NO;
 	ScintillaView *editor = _findMarkEditor ?: [self activeEditor];
 	long markedStart = _findMarkStart;
 	long markedEnd = _findMarkEnd;
@@ -4688,6 +6140,28 @@ static NSString *NppMenuSymbol(NSString *title) {
 		[self hideFind:nil];
 		return YES;
 	}
+	if (control == _quickOpenField) {
+		NSInteger count = (NSInteger)_quickOpenRows.count;
+		NppQuickOpenKey key = NppQuickOpenKeyForCommand(command);
+		if (key == NppQuickOpenKeyUp || key == NppQuickOpenKeyDown) {
+			if (count == 0) {
+				return YES;
+			}
+			NSInteger row = _quickOpenTable.selectedRow + (key == NppQuickOpenKeyDown ? 1 : -1);
+			row = MIN(count - 1, MAX(0, row));
+			[_quickOpenTable selectRowIndexes:[NSIndexSet indexSetWithIndex:(NSUInteger)row] byExtendingSelection:NO];
+			[_quickOpenTable scrollRowToVisible:row];
+			return YES;
+		}
+		if (key == NppQuickOpenKeyOpen) {
+			[self confirmQuickOpen:control];
+			return YES;
+		}
+		if (key == NppQuickOpenKeyClose) {
+			[_quickOpenPanel close];
+			return YES;
+		}
+	}
 	return NO;
 }
 
@@ -4703,12 +6177,15 @@ static NSString *NppMenuSymbol(NSString *title) {
 		[self hideFindInFiles:nil];
 	}
 	_workspace.findVisible = YES;
+	[self layoutFindBar];
 	[_workspace layoutPanes];
 	[self layoutFindBar];
+	[self updateFindCount];
 	[_window makeFirstResponder:_findField];
 }
 
 - (void)showReplace:(id)sender {
+	_findExpanded = YES;
 	[self showFind:sender];
 	[_window makeFirstResponder:_replaceField];
 }
@@ -4850,6 +6327,7 @@ static NSString *NppMenuSymbol(NSString *title) {
 	}
 	[_findToken cancel];
 	[_hits removeAllObjects];
+	_filesSearchRoot = directory;
 	[_resultsTable reloadData];
 	[self setFindSearchActive:YES];
 	NSString *filters = _filesFilters.stringValue;
@@ -4910,10 +6388,10 @@ static NSString *NppMenuSymbol(NSString *title) {
 	}
 	NSString *replacement = _filesReplace.stringValue ?: @"";
 	NSAlert *confirm = [NSAlert new];
-	confirm.messageText = @"Replace in Files";
+	confirm.messageText = NppL(@"Replace in Files");
 	confirm.informativeText = [NSString stringWithFormat:@"Replace \"%@\" with \"%@\" under %@?", query, replacement, directory];
-	[confirm addButtonWithTitle:@"Replace"];
-	[confirm addButtonWithTitle:@"Cancel"];
+	[confirm addButtonWithTitle:NppL(@"Replace")];
+	[confirm addButtonWithTitle:NppL(@"Cancel")];
 	if ([confirm runModal] != NSAlertFirstButtonReturn) {
 		return;
 	}
@@ -5113,13 +6591,54 @@ static NSString *NppMenuSymbol(NSString *title) {
 	if ([column.identifier isEqualToString:@"close"]) {
 		return @"×";
 	}
+	NSFont *small = [NSFont systemFontOfSize:12];
 	if ([column.identifier isEqualToString:@"line"]) {
-		return [NSString stringWithFormat:@"%ld", (long)hit.line];
+		NSMutableParagraphStyle *right = [NSMutableParagraphStyle new];
+		right.alignment = NSTextAlignmentRight;
+		return [[NSAttributedString alloc] initWithString:[NSString stringWithFormat:@"%ld", (long)hit.line] attributes:@{NSFontAttributeName: [NSFont monospacedDigitSystemFontOfSize:12 weight:NSFontWeightRegular], NSForegroundColorAttributeName: NSColor.secondaryLabelColor, NSParagraphStyleAttributeName: right}];
 	}
 	if ([column.identifier isEqualToString:@"text"]) {
-		return hit.lineText;
+		return [self attributedHitText:hit];
 	}
-	return hit.path ?: @"";
+	// File name first, then its folder relative to the searched folder.
+	NSString *path = hit.path ?: @"";
+	NSString *root = _filesSearchRoot.length ? ([_filesSearchRoot hasSuffix:@"/"] ? _filesSearchRoot : [_filesSearchRoot stringByAppendingString:@"/"]) : @"";
+	NSString *relative = root.length && [path hasPrefix:root] ? [path substringFromIndex:root.length] : path.stringByAbbreviatingWithTildeInPath;
+	NSString *folder = relative.stringByDeletingLastPathComponent;
+	NSMutableParagraphStyle *clip = [NSMutableParagraphStyle new];
+	clip.lineBreakMode = NSLineBreakByTruncatingTail;
+	NSMutableAttributedString *text = [[NSMutableAttributedString alloc] initWithString:path.lastPathComponent attributes:@{NSFontAttributeName: [NSFont systemFontOfSize:12 weight:NSFontWeightMedium], NSForegroundColorAttributeName: NSColor.labelColor, NSParagraphStyleAttributeName: clip}];
+	if (folder.length) {
+		[text appendAttributedString:[[NSAttributedString alloc] initWithString:[@"  " stringByAppendingString:folder] attributes:@{NSFontAttributeName: small, NSForegroundColorAttributeName: NSColor.secondaryLabelColor, NSParagraphStyleAttributeName: clip}]];
+	}
+	return text;
+}
+
+// The matching line without its indentation, with the match highlighted.
+- (NSAttributedString *)attributedHitText:(NppFindHit *)hit {
+	NSString *line = hit.lineText ?: @"";
+	NSData *bytes = [line dataUsingEncoding:NSUTF8StringEncoding] ?: [NSData data];
+	NSRange match = NSMakeRange(NSNotFound, 0);
+	if (hit.byteOffset >= 0 && hit.byteLength > 0 && (NSUInteger)(hit.byteOffset + hit.byteLength) <= bytes.length) {
+		NSString *before = [[NSString alloc] initWithData:[bytes subdataWithRange:NSMakeRange(0, (NSUInteger)hit.byteOffset)] encoding:NSUTF8StringEncoding];
+		NSString *found = [[NSString alloc] initWithData:[bytes subdataWithRange:NSMakeRange((NSUInteger)hit.byteOffset, (NSUInteger)hit.byteLength)] encoding:NSUTF8StringEncoding];
+		if (before && found) {
+			match = NSMakeRange(before.length, found.length);
+		}
+	}
+	NSUInteger lead = 0;
+	while (lead < line.length && (lead < match.location || match.location == NSNotFound) && [NSCharacterSet.whitespaceCharacterSet characterIsMember:[line characterAtIndex:lead]]) {
+		lead++;
+	}
+	NSString *shown = [line substringFromIndex:lead];
+	NSMutableParagraphStyle *clip = [NSMutableParagraphStyle new];
+	clip.lineBreakMode = NSLineBreakByClipping;
+	NSMutableAttributedString *text = [[NSMutableAttributedString alloc] initWithString:shown attributes:@{NSFontAttributeName: [NSFont monospacedSystemFontOfSize:12 weight:NSFontWeightRegular], NSForegroundColorAttributeName: NSColor.labelColor, NSParagraphStyleAttributeName: clip}];
+	if (match.location != NSNotFound && match.location >= lead && NSMaxRange(match) - lead <= shown.length) {
+		NSRange local = NSMakeRange(match.location - lead, match.length);
+		[text addAttributes:@{NSBackgroundColorAttributeName: [NSColor.findHighlightColor colorWithAlphaComponent:0.55], NSFontAttributeName: [NSFont monospacedSystemFontOfSize:12 weight:NSFontWeightSemibold]} range:local];
+	}
+	return text;
 }
 
 - (NSString *)tableView:(NSTableView *)tableView toolTipForCell:(NSCell *)cell rect:(NSRectPointer)rect tableColumn:(NSTableColumn *)tableColumn row:(NSInteger)row mouseLocation:(NSPoint)mouseLocation {
@@ -5146,11 +6665,14 @@ static NSString *NppMenuSymbol(NSString *title) {
 	NSDictionary *attributes = @{NSFontAttributeName: [NSFont systemFontOfSize:[NSFont systemFontSize]]};
 	CGFloat pathWidth = 160;
 	CGFloat textWidth = 160;
-	for (NppFindHit *hit in _hits) {
-		pathWidth = MAX(pathWidth, ceil([(hit.path ?: @"") sizeWithAttributes:attributes].width) + 28);
-		textWidth = MAX(textWidth, ceil([(hit.lineText ?: @"") sizeWithAttributes:attributes].width) + 28);
+	(void)attributes;
+	for (NSInteger row = 0; row < (NSInteger)_hits.count && row < 2000; row++) {
+		NSAttributedString *file = [self tableView:_resultsTable objectValueForTableColumn:pathColumn row:row];
+		NSAttributedString *text = [self attributedHitText:_hits[row]];
+		pathWidth = MAX(pathWidth, ceil(file.size.width) + 20);
+		textWidth = MAX(textWidth, ceil(text.size.width) + 20);
 	}
-	pathColumn.width = MIN(pathWidth, 4000);
+	pathColumn.width = MIN(pathWidth, 520);
 	textColumn.width = MIN(textWidth, 4000);
 	[_resultsScroll reflectScrolledClipView:_resultsScroll.contentView];
 }
@@ -5323,11 +6845,11 @@ static NSString *NppMenuSymbol(NSString *title) {
 		return;
 	}
 	NSAlert *alert = [NSAlert new];
-	alert.messageText = @"Go to line";
+	alert.messageText = NppL(@"Go to line");
 	NSTextField *field = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, 180, 24)];
 	alert.accessoryView = field;
-	[alert addButtonWithTitle:@"Go"];
-	[alert addButtonWithTitle:@"Cancel"];
+	[alert addButtonWithTitle:NppL(@"Go")];
+	[alert addButtonWithTitle:NppL(@"Cancel")];
 	if ([alert runModal] != NSAlertFirstButtonReturn) {
 		return;
 	}
@@ -5390,6 +6912,9 @@ static NSString *NppMenuSymbol(NSString *title) {
 
 - (void)reportFind:(long)found inEditor:(ScintillaView *)editor {
 	[self noteSearch:_findField.stringValue inEditor:editor];
+	dispatch_async(dispatch_get_main_queue(), ^{
+		[self updateFindCount];
+	});
 	if (found < 0) {
 		[self revealCurrentMatch:-1 end:-1 inEditor:editor];
 		[self setStatusText:@"No match."];
@@ -5496,7 +7021,135 @@ static NSString *NppMenuSymbol(NSString *title) {
 		[text paste:sender];
 		return;
 	}
+	if ([self pasteImageIntoMarkdown]) {
+		return;
+	}
 	[[self activeEditor] message:SCI_PASTE];
+}
+
+// Pasting a picture into a Markdown document saves it as a PNG in an images
+// folder next to the document and inserts a link to it.
+- (BOOL)pasteImageIntoMarkdown {
+	DocumentTab *document = [self currentDocument];
+	NSPasteboard *board = NSPasteboard.generalPasteboard;
+	if (!document || [self previewKindForDocument:document] != NppPreviewKindMarkdown || [board stringForType:NSPasteboardTypeString].length) {
+		return NO;
+	}
+	NSImage *image = [[NSImage alloc] initWithPasteboard:board];
+	if (!image || [board availableTypeFromArray:@[NSPasteboardTypeFileURL]]) {
+		return NO;
+	}
+	if (document.path.length == 0) {
+		[self setStatusText:@"Save the document before pasting a picture into it."];
+		return YES;
+	}
+	CGImageRef cgImage = [image CGImageForProposedRect:NULL context:nil hints:nil];
+	NSData *png = cgImage ? [[[NSBitmapImageRep alloc] initWithCGImage:cgImage] representationUsingType:NSBitmapImageFileTypePNG properties:@{}] : nil;
+	if (!png) {
+		return NO;
+	}
+	NSString *folder = [document.path stringByDeletingLastPathComponent];
+	NSString *imagesFolder = [folder stringByAppendingPathComponent:@"images"];
+	NSDateFormatter *stamp = [NSDateFormatter new];
+	stamp.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+	stamp.dateFormat = @"yyyyMMdd-HHmmss";
+	NSString *base = [[document.path.lastPathComponent stringByDeletingPathExtension] stringByReplacingOccurrencesOfString:@"[^A-Za-z0-9._-]+" withString:@"-" options:NSRegularExpressionSearch range:NSMakeRange(0, [document.path.lastPathComponent stringByDeletingPathExtension].length)];
+	NSString *name = [NSString stringWithFormat:@"%@-%@.png", base.length ? base : @"image", [stamp stringFromDate:NSDate.date]];
+	NSString *target = [imagesFolder stringByAppendingPathComponent:name];
+	BOOL (^write)(void) = ^BOOL {
+		NppBeginAccess(folder);
+		[[NSFileManager defaultManager] createDirectoryAtPath:imagesFolder withIntermediateDirectories:YES attributes:nil error:nil];
+		return [png writeToFile:target atomically:YES];
+	};
+	BOOL written = write();
+	if (!written && NppIsSandboxed()) {
+		// The sandbox only granted the document itself: ask for its folder once.
+		NSOpenPanel *panel = [NSOpenPanel openPanel];
+		panel.canChooseDirectories = YES;
+		panel.canChooseFiles = NO;
+		panel.directoryURL = [NSURL fileURLWithPath:folder isDirectory:YES];
+		panel.prompt = NppL(@"Allow");
+		panel.message = NppL(@"Allow Simeiomatarion to save pictures in the document's folder.");
+		if ([panel runModal] == NSModalResponseOK && [panel.URL.path isEqualToString:folder]) {
+			NppRememberAccess(folder);
+			written = write();
+		}
+	}
+	if (!written) {
+		[self setStatusText:@"The picture could not be saved next to the document."];
+		return YES;
+	}
+	NSString *link = [NSString stringWithFormat:@"![](images/%@)", name];
+	[document.editor message:SCI_REPLACESEL wParam:0 lParam:(sptr_t)link.UTF8String];
+	[self setStatusText:[NSString stringWithFormat:@"%@ images/%@", NppL(@"Saved picture:"), name]];
+	return YES;
+}
+
+- (void)showCommandPalette:(id)sender {
+	(void)sender;
+	if (!_commandPalette) {
+		_commandPalette = [NppCommandPalette new];
+	}
+	[_commandPalette showForWindow:_window];
+}
+
+- (void)formatMarkdownTable:(id)sender {
+	(void)sender;
+	DocumentTab *document = [self currentDocument];
+	ScintillaView *editor = [self activeEditor];
+	if (!document || !editor) {
+		return;
+	}
+	long caret = [editor message:SCI_GETCURRENTPOS];
+	long caretLine = [editor message:SCI_LINEFROMPOSITION wParam:(uptr_t)caret lParam:0];
+	long lineCount = [editor message:SCI_GETLINECOUNT];
+	NSString *(^lineText)(long) = ^NSString *(long line) {
+		long start = [editor message:SCI_POSITIONFROMLINE wParam:(uptr_t)line lParam:0];
+		long end = [editor message:SCI_GETLINEENDPOSITION wParam:(uptr_t)line lParam:0];
+		std::string buffer((size_t)MAX(0L, end - start) + 1, '\0');
+		Sci_TextRangeFull range = {{(Sci_Position)start, (Sci_Position)end}, buffer.data()};
+		[editor message:SCI_GETTEXTRANGEFULL wParam:0 lParam:(sptr_t)&range];
+		return [NSString stringWithUTF8String:buffer.c_str()] ?: @"";
+	};
+	BOOL (^isRow)(long) = ^BOOL(long line) {
+		NSString *text = lineText(line);
+		return [text rangeOfString:@"|"].location != NSNotFound && [text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet].length > 0;
+	};
+	if (!isRow(caretLine)) {
+		[self setStatusText:@"Put the cursor in a Markdown table first."];
+		return;
+	}
+	long first = caretLine;
+	long last = caretLine;
+	while (first > 0 && isRow(first - 1)) {
+		first--;
+	}
+	while (last + 1 < lineCount && isRow(last + 1)) {
+		last++;
+	}
+	NSMutableArray<NSString *> *lines = [NSMutableArray array];
+	for (long line = first; line <= last; line++) {
+		[lines addObject:lineText(line)];
+	}
+	NSArray<NSString *> *formatted = NppFormatMarkdownTable(lines);
+	if (!formatted) {
+		[self setStatusText:@"Put the cursor in a Markdown table first."];
+		return;
+	}
+	int eol = (int)[editor message:SCI_GETEOLMODE];
+	NSString *joined = [formatted componentsJoinedByString:eol == SC_EOL_CRLF ? @"\r\n" : eol == SC_EOL_CR ? @"\r" : @"\n"];
+	const char *bytes = joined.UTF8String;
+	long start = [editor message:SCI_POSITIONFROMLINE wParam:(uptr_t)first lParam:0];
+	long end = [editor message:SCI_GETLINEENDPOSITION wParam:(uptr_t)last lParam:0];
+	long column = caret - [editor message:SCI_POSITIONFROMLINE wParam:(uptr_t)caretLine lParam:0];
+	[editor message:SCI_BEGINUNDOACTION];
+	[editor message:SCI_SETTARGETRANGE wParam:(uptr_t)start lParam:end];
+	[editor message:SCI_REPLACETARGET wParam:strlen(bytes) lParam:(sptr_t)bytes];
+	[editor message:SCI_ENDUNDOACTION];
+	long lineStart = [editor message:SCI_POSITIONFROMLINE wParam:(uptr_t)caretLine lParam:0];
+	long lineEnd = [editor message:SCI_GETLINEENDPOSITION wParam:(uptr_t)caretLine lParam:0];
+	[editor message:SCI_GOTOPOS wParam:(uptr_t)MIN(lineEnd, lineStart + column) lParam:0];
+	[self setStatusText:@""];
 }
 - (void)selectAll:(id)sender {
 	id text = [self focusedText];
@@ -5714,12 +7367,12 @@ static NSString *NppMenuSymbol(NSString *title) {
 		return;
 	}
 	NSAlert *alert = [NSAlert new];
-	alert.messageText = @"Save Current Macro";
+	alert.messageText = NppL(@"Save Current Macro");
 	NSTextField *field = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, 220, 24)];
 	field.stringValue = @"Macro";
 	alert.accessoryView = field;
-	[alert addButtonWithTitle:@"Save"];
-	[alert addButtonWithTitle:@"Cancel"];
+	[alert addButtonWithTitle:NppL(@"Save")];
+	[alert addButtonWithTitle:NppL(@"Cancel")];
 	if ([alert runModal] != NSAlertFirstButtonReturn || field.stringValue.length == 0) {
 		return;
 	}
@@ -5743,12 +7396,12 @@ static NSString *NppMenuSymbol(NSString *title) {
 		return;
 	}
 	NSAlert *alert = [NSAlert new];
-	alert.messageText = @"Run a Macro Multiple Times";
+	alert.messageText = NppL(@"Run a Macro Multiple Times");
 	NSTextField *field = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, 80, 24)];
 	field.stringValue = @"1";
 	alert.accessoryView = field;
-	[alert addButtonWithTitle:@"Run"];
-	[alert addButtonWithTitle:@"Cancel"];
+	[alert addButtonWithTitle:NppL(@"Run")];
+	[alert addButtonWithTitle:NppL(@"Cancel")];
 	if ([alert runModal] != NSAlertFirstButtonReturn) {
 		return;
 	}
@@ -5897,9 +7550,163 @@ static NSString *NppMenuSymbol(NSString *title) {
 		}
 		sizeText = [NSString stringWithFormat:@"     %@", NppFormatByteCount(bytes, _settings.fileSizeUnit)];
 	}
-	NSString *base = [NSString stringWithFormat:@"  %@     %@ %ld, %@ %ld     %@     %@     %@     %@ %ld%@", fileName, NppL(@"Ln"), line, NppL(@"Col"), column, @(EncodingName(document.encoding)), eolName, language, NppL(@"length"), length, sizeText];
-	_status.stringValue = _statusOverride.length ? [NSString stringWithFormat:@"%@     %@", base, _statusOverride] : base;
+	(void)eolName;
+	NSString *shortEol = document.eolMode == SC_EOL_CRLF ? @"CRLF" : document.eolMode == SC_EOL_CR ? @"CR" : @"LF";
+	if ([language isEqualToString:document.language]) {
+		language = language.length <= 4 ? language.uppercaseString : language.capitalizedString;
+	}
+	long indentWidth = (long)[document effectiveIndentWidth];
+	NSString *indent = [document effectiveUseTabs] ? [NSString stringWithFormat:@"%@: %ld", NppL(@"Tabs"), indentWidth] : [NSString stringWithFormat:@"%ld %@", indentWidth, NppL(@"spaces")];
+	NSMutableArray<NSString *> *fields = [NSMutableArray arrayWithObjects:
+		[NSString stringWithFormat:@"%@ %ld, %@ %ld", NppL(@"Ln"), line, NppL(@"Col"), column],
+		@(EncodingName(document.encoding)), shortEol, language, indent, nil];
+	NSMutableArray<NSString *> *keys = [NSMutableArray arrayWithObjects:@"position", @"encoding", @"eol", @"language", @"indent", nil];
+	NSString *trimmedSize = [sizeText stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+	if (trimmedSize.length) {
+		[fields addObject:trimmedSize];
+		[keys addObject:@"size"];
+	}
+	if (_statusOverride.length) {
+		[fields addObject:_statusOverride];
+		[keys addObject:@"message"];
+	}
+	NSMutableArray<NSDictionary *> *ranges = [NSMutableArray array];
+	NSDictionary *textAttributes = @{NSFontAttributeName: [NSFont systemFontOfSize:12.5], NSForegroundColorAttributeName: NSColor.labelColor};
+	NSDictionary *ruleAttributes = @{NSFontAttributeName: [NSFont systemFontOfSize:12.5], NSForegroundColorAttributeName: NSColor.separatorColor};
+	NSMutableAttributedString *line_ = [NSMutableAttributedString new];
+	NSTextAttachment *attachment = [NSTextAttachment new];
+	NSImage *docIcon = NppTintedSymbol(@"doc.text", NSColor.secondaryLabelColor);
+	attachment.image = docIcon;
+	attachment.bounds = NSMakeRect(0, -3, 14, 14);
+	[line_ appendAttributedString:[[NSAttributedString alloc] initWithString:@"   " attributes:textAttributes]];
+	[line_ appendAttributedString:[NSAttributedString attributedStringWithAttachment:attachment]];
+	[line_ appendAttributedString:[[NSAttributedString alloc] initWithString:@"   " attributes:textAttributes]];
+	for (NSUInteger index = 0; index < fields.count; index++) {
+		if (index > 0) {
+			[line_ appendAttributedString:[[NSAttributedString alloc] initWithString:@"    │    " attributes:ruleAttributes]];
+		}
+		NSRange range = NSMakeRange(line_.length, fields[index].length);
+		[ranges addObject:@{@"key": keys[index], @"range": [NSValue valueWithRange:range]}];
+		[line_ appendAttributedString:[[NSAttributedString alloc] initWithString:fields[index] attributes:textAttributes]];
+	}
+	_statusFields = ranges;
+	_status.attributedStringValue = line_;
 	[self syncEncodingChecks:[self menuIdentified:@"Encoding"] document:document];
+	NppSyncEOLMenu([self menuIdentified:@"Line Endings"], document.eolMode, @selector(chooseEOL:));
+}
+
+// Which status field is under a point in the status bar, measured on the drawn text.
+- (NSDictionary *)statusFieldAtPoint:(NSPoint)point {
+	NSAttributedString *text = _status.attributedStringValue;
+	if (text.length == 0) {
+		return nil;
+	}
+	NSRect title = [_status.cell titleRectForBounds:_status.bounds];
+	NSTextStorage *storage = [[NSTextStorage alloc] initWithAttributedString:text];
+	NSLayoutManager *layout = [NSLayoutManager new];
+	NSTextContainer *container = [[NSTextContainer alloc] initWithSize:NSMakeSize(CGFLOAT_MAX, CGFLOAT_MAX)];
+	container.lineFragmentPadding = 2;
+	[layout addTextContainer:container];
+	[storage addLayoutManager:layout];
+	CGFloat x = point.x - title.origin.x;
+	for (NSDictionary *field in _statusFields) {
+		NSRange characters = [field[@"range"] rangeValue];
+		NSRange glyphs = [layout glyphRangeForCharacterRange:characters actualCharacterRange:NULL];
+		NSRect box = [layout boundingRectForGlyphRange:glyphs inTextContainer:container];
+		if (x >= NSMinX(box) - 10 && x <= NSMaxX(box) + 10) {
+			NSMutableDictionary *hit = [field mutableCopy];
+			hit[@"x"] = @(title.origin.x + NSMinX(box));
+			return hit;
+		}
+	}
+	return nil;
+}
+
+- (void)statusClicked:(NSClickGestureRecognizer *)gesture {
+	DocumentTab *document = [self currentDocument];
+	NSDictionary *field = [self statusFieldAtPoint:[gesture locationInView:_status]];
+	if (!document || !field) {
+		return;
+	}
+	NSString *key = field[@"key"];
+	NSMenu *menu = nil;
+	if ([key isEqualToString:@"position"]) {
+		[self goToLine:nil];
+		return;
+	} else if ([key isEqualToString:@"encoding"]) {
+		menu = [[self menuIdentified:@"Encoding"] copy];
+	} else if ([key isEqualToString:@"eol"]) {
+		menu = [[self menuIdentified:@"Line Endings"] copy];
+	} else if ([key isEqualToString:@"language"]) {
+		menu = [[self menuIdentified:@"Language"] copy];
+	} else if ([key isEqualToString:@"indent"]) {
+		menu = [self indentMenuForDocument:document];
+	}
+	if (!menu) {
+		return;
+	}
+	NSPoint location = NSMakePoint([field[@"x"] doubleValue] - 8, _status.isFlipped ? 0 : NSMaxY(_status.bounds));
+	[menu popUpMenuPositioningItem:nil atLocation:location inView:_status];
+}
+
+- (NSMenu *)indentMenuForDocument:(DocumentTab *)document {
+	NSMenu *menu = [[NSMenu alloc] initWithTitle:NppL(@"Indentation")];
+	BOOL tabs = [document effectiveUseTabs];
+	NSInteger width = [document effectiveIndentWidth];
+	NSMenuItem *spaces = [[NSMenuItem alloc] initWithTitle:NppL(@"Indent Using Spaces") action:@selector(pickIndentation:) keyEquivalent:@""];
+	spaces.representedObject = @"spaces";
+	spaces.state = tabs ? NSControlStateValueOff : NSControlStateValueOn;
+	NSMenuItem *tabItem = [[NSMenuItem alloc] initWithTitle:NppL(@"Indent Using Tabs") action:@selector(pickIndentation:) keyEquivalent:@""];
+	tabItem.representedObject = @"tabs";
+	tabItem.state = tabs ? NSControlStateValueOn : NSControlStateValueOff;
+	[menu addItem:spaces];
+	[menu addItem:tabItem];
+	[menu addItem:[NSMenuItem separatorItem]];
+	for (NSNumber *size in @[@2, @3, @4, @8]) {
+		NSString *title = [NSString stringWithFormat:@"%@: %@", NppL(@"Width"), size];
+		NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:title action:@selector(pickIndentation:) keyEquivalent:@""];
+		item.representedObject = @"width";
+		item.tag = size.integerValue;
+		item.state = width == size.integerValue ? NSControlStateValueOn : NSControlStateValueOff;
+		[menu addItem:item];
+	}
+	[menu addItem:[NSMenuItem separatorItem]];
+	NSMenuItem *detect = [[NSMenuItem alloc] initWithTitle:NppL(@"Detect from File") action:@selector(pickIndentation:) keyEquivalent:@""];
+	detect.representedObject = @"detect";
+	[menu addItem:detect];
+	NSMenuItem *defaults = [[NSMenuItem alloc] initWithTitle:NppL(@"Use Preferences") action:@selector(pickIndentation:) keyEquivalent:@""];
+	defaults.representedObject = @"default";
+	[menu addItem:defaults];
+	for (NSMenuItem *item in menu.itemArray) {
+		item.target = self;
+	}
+	return menu;
+}
+
+- (void)pickIndentation:(NSMenuItem *)item {
+	DocumentTab *document = [self currentDocument];
+	NSString *kind = item.representedObject;
+	if (!document || !kind) {
+		return;
+	}
+	if ([kind isEqualToString:@"detect"]) {
+		document.indentManual = NO;
+		[document detectIndentation];
+	} else {
+		document.indentManual = YES;
+		if ([kind isEqualToString:@"spaces"]) {
+			document.indentTabs = 0;
+		} else if ([kind isEqualToString:@"tabs"]) {
+			document.indentTabs = 1;
+		} else if ([kind isEqualToString:@"width"]) {
+			document.indentWidth = item.tag;
+		} else {
+			document.indentTabs = -1;
+			document.indentWidth = 0;
+		}
+		[document applyIndentation];
+	}
+	[self refreshStatus];
 }
 
 - (void)syncEncodingChecks:(NSMenu *)menu document:(DocumentTab *)document {
@@ -5915,6 +7722,9 @@ static NSString *NppMenuSymbol(NSString *title) {
 
 - (void)documentTabDidScroll:(DocumentTab *)tab {
 	[self updateMinimapViewport:tab];
+	if (tab == _previewShownDocument) {
+		[self syncPreviewScroll];
+	}
 	if (!_settings.syncScroll || _syncingScroll || _paneDocuments.count < 2) {
 		return;
 	}
@@ -5958,6 +7768,7 @@ static NSString *NppMenuSymbol(NSString *title) {
 }
 
 - (void)documentTab:(DocumentTab *)tab insertedText:(NSString *)text at:(NSInteger)position {
+	[self scheduleGitRefresh:tab];
 	if (tab == [self currentDocument]) {
 		[_macro addInsert:text at:position];
 	}
@@ -5967,6 +7778,7 @@ static NSString *NppMenuSymbol(NSString *title) {
 }
 
 - (void)documentTab:(DocumentTab *)tab deletedText:(NSString *)text at:(NSInteger)position {
+	[self scheduleGitRefresh:tab];
 	if (tab == [self currentDocument]) {
 		[_macro addDelete:text at:position];
 	}
@@ -6227,6 +8039,7 @@ static NSString *const kSourceURL = @"https://github.com/konstantinosdimitriou-s
 	for (DocumentTab *document in _documents) {
 		[document applySettings:_settings dark:[self darkAppearance]];
 	}
+	[self reloadPreview];
 }
 
 - (void)findFromHistory:(id)sender {
@@ -6246,6 +8059,11 @@ static NSString *const kSourceURL = @"https://github.com/konstantinosdimitriou-s
 	NSButton *button = [sender isKindOfClass:[NSButton class]] ? sender : [_preferencesWindow.contentView viewWithTag:822];
 	button.title = NppL(@"Listening for the next shortcut.");
 	[_preferencesWindow makeFirstResponder:nil];
+}
+
+- (void)showDefaultApps:(id)sender {
+	(void)sender;
+	[[NppDefaultAppsController shared] present];
 }
 
 - (void)showPreferences:(id)sender {
@@ -6273,12 +8091,13 @@ static NSString *const kSourceURL = @"https://github.com/konstantinosdimitriou-s
 			@[NppL(@"Show the file size"), @816, @330, @442],
 			@[NppL(@"Character panel"), @817, @330, @414],
 			@[NppL(@"Open a dragged tab in a new window"), @818, @330, @386],
-			@[NppL(@"Format JSON and XML"), @819, @330, @358]
+			@[NppL(@"Format JSON and XML"), @819, @330, @358],
+			@[NppL(@"Load remote content in previews"), @823, @20, @500]
 		];
 		NSMutableArray *views = [NSMutableArray array];
 		for (NSArray *check in checks) {
 			NSButton *button = [NSButton checkboxWithTitle:check[0] target:nil action:nil];
-			button.frame = NSMakeRect([check[2] doubleValue], [check[3] doubleValue], 300, 24);
+			button.frame = NSMakeRect([check[2] doubleValue], [check[3] doubleValue], [check[1] integerValue] == 823 ? 600 : 300, 24);
 			button.tag = [check[1] integerValue];
 			[views addObject:button];
 		}
@@ -6319,6 +8138,8 @@ static NSString *const kSourceURL = @"https://github.com/konstantinosdimitriou-s
 		_shortcutTable.delegate = self;
 		_shortcutTable.font = [NSFont monospacedSystemFontOfSize:12 weight:NSFontWeightRegular];
 		scroll.documentView = _shortcutTable;
+		NSButton *defaultApps = [self button:@"Default App…" action:@selector(showDefaultApps:) frame:NSMakeRect(20, 16, 150, 28)];
+		[content addSubview:defaultApps];
 		NSButton *save = [self button:@"Save" action:@selector(savePreferences:) frame:NSMakeRect(430, 16, 80, 28)];
 		NSButton *cancel = [self button:@"Cancel" action:@selector(closePreferences:) frame:NSMakeRect(520, 16, 100, 28)];
 		[views addObjectsFromArray:@[themeLabel, theme, languageLabel, language, unitLabel, unit, shortcutLabel, record, scroll, save, cancel]];
@@ -6346,6 +8167,7 @@ static NSString *const kSourceURL = @"https://github.com/konstantinosdimitriou-s
 	whitespace.state = _settings.showWhitespace ? NSControlStateValueOn : NSControlStateValueOff;
 	[theme selectItemAtIndex:[_settings.theme isEqualToString:@"light"] ? 1 : ([_settings.theme isEqualToString:@"dark"] ? 2 : 0)];
 	confirmClose.state = _settings.confirmClose ? NSControlStateValueOn : NSControlStateValueOff;
+	[(NSButton *)[_preferencesWindow.contentView viewWithTag:823] setState:NppPreviewLoadsRemoteContent() ? NSControlStateValueOn : NSControlStateValueOff];
 	for (NSNumber *tag in @[@810, @811, @812, @813, @814, @815, @816, @817, @818, @819]) {
 		NSButton *button = [_preferencesWindow.contentView viewWithTag:tag.integerValue];
 		BOOL value = YES;
@@ -6419,6 +8241,10 @@ static NSString *const kSourceURL = @"https://github.com/konstantinosdimitriou-s
 	_settings.uiLanguage = language.indexOfSelectedItem == 1 ? @"en" : (language.indexOfSelectedItem == 2 ? @"el" : @"system");
 	_settings.fileSizeUnit = unit.indexOfSelectedItem == 1 ? @"kb" : (unit.indexOfSelectedItem == 2 ? @"mb" : @"auto");
 	NppSetUILanguage(_settings.uiLanguage);
+	BOOL loadRemote = [(NSButton *)[content viewWithTag:823] state] == NSControlStateValueOn;
+	if (loadRemote != NppPreviewLoadsRemoteContent()) {
+		[self applyLoadRemoteContent:loadRemote];
+	}
 	NSMutableDictionary *shortcutMap = [NSMutableDictionary dictionary];
 	for (NSDictionary *row in _shortcutRows) {
 		if ([row[@"command"] length] && [row[@"keys"] length]) {
@@ -6435,14 +8261,14 @@ static NSString *const kSourceURL = @"https://github.com/konstantinosdimitriou-s
 	for (DocumentTab *document in _documents) {
 		[document applySettings:_settings dark:[self darkAppearance]];
 	}
+	[self reloadPreview];
 	[self updateSplitWrapping];
 	NSView *toolbarButtons = [_toolbar isKindOfClass:[NSScrollView class]] ? ((NSScrollView *)_toolbar).documentView : _toolbar;
 	for (NSView *view in toolbarButtons.subviews) {
 		if ([view isKindOfClass:[NSButton class]] && view.identifier.length) {
 			NSButton *button = (NSButton *)view;
-			button.title = NppL(button.identifier);
-			if ([button.identifier isEqualToString:@"Format JSON"] || [button.identifier isEqualToString:@"Format XML"]) {
-				button.enabled = _settings.formatDocuments;
+			if (button.imagePosition != NSImageOnly) {
+				[self styleToolButton:button title:NppL(button.identifier)];
 			}
 		}
 	}
@@ -6560,6 +8386,19 @@ static NSString *const kSourceURL = @"https://github.com/konstantinosdimitriou-s
 	[_workspace layoutPanes];
 }
 
+// Two documents side by side, compared (an earlier version against the file).
+- (void)compareDocument:(DocumentTab *)left withDocument:(DocumentTab *)right {
+	if (_paneDocuments.count < 2) {
+		[self splitRight:nil];
+	}
+	if (_paneDocuments.count < 2) {
+		return;
+	}
+	[self showDocument:left inPane:0];
+	[self showDocument:right inPane:1];
+	[self comparePanes:nil];
+}
+
 - (void)comparePanes:(id)sender {
 	(void)sender;
 	if (_paneDocuments.count < 2) {
@@ -6624,22 +8463,21 @@ static NSString *const kSourceURL = @"https://github.com/konstantinosdimitriou-s
 	(void)sender;
 	if (!_quickOpenPanel) {
 		_quickOpenPanel = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 560, 360) styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable backing:NSBackingStoreBuffered defer:NO];
-		_quickOpenPanel.title = @"Open Quickly";
+		_quickOpenPanel.title = NppL(@"Open Quickly");
 		_quickOpenPanel.releasedWhenClosed = NO;
 		NSView *content = _quickOpenPanel.contentView;
 		_quickOpenField = [[NSSearchField alloc] initWithFrame:NSMakeRect(16, 320, 528, 28)];
-		_quickOpenField.placeholderString = @"Type a file or tab name";
-		_quickOpenField.target = self;
-		_quickOpenField.action = @selector(confirmQuickOpen:);
+		_quickOpenField.placeholderString = NppL(@"Type a file or tab name");
+		NppConfigureQuickOpenField(_quickOpenField);
 		_quickOpenField.delegate = (id<NSSearchFieldDelegate>)self;
 		NSScrollView *scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(16, 16, 528, 292)];
 		scroll.hasVerticalScroller = YES;
 		_quickOpenTable = [[NSTableView alloc] initWithFrame:NSMakeRect(0, 0, 528, 292)];
 		NSTableColumn *name = [[NSTableColumn alloc] initWithIdentifier:@"name"];
-		name.title = @"Name";
+		name.title = NppL(@"Name");
 		name.width = 180;
 		NSTableColumn *where = [[NSTableColumn alloc] initWithIdentifier:@"where"];
-		where.title = @"Where";
+		where.title = NppL(@"Where");
 		where.width = 320;
 		[_quickOpenTable addTableColumn:name];
 		[_quickOpenTable addTableColumn:where];
@@ -6654,6 +8492,8 @@ static NSString *const kSourceURL = @"https://github.com/konstantinosdimitriou-s
 		[content addSubview:scroll];
 	}
 	_quickOpenField.stringValue = @"";
+	[self refreshShortcutHints];
+	[self indexProjectFiles];
 	[self reloadQuickOpen];
 	[_quickOpenPanel center];
 	[_quickOpenPanel makeKeyAndOrderFront:nil];
@@ -6668,30 +8508,104 @@ static NSString *const kSourceURL = @"https://github.com/konstantinosdimitriou-s
 	}
 }
 
+// Lists the files under the sidebar folder once per folder, in the background.
+- (void)indexProjectFiles {
+	NSString *root = _folderRoot;
+	if (root.length == 0) {
+		return;
+	}
+	// Same folder: keep the old list on screen while it is read again.
+	if (![_projectFilesRoot isEqualToString:root]) {
+		_projectFiles = @[];
+	}
+	_projectFilesRoot = root;
+	NSInteger generation = ++_projectIndexGeneration;
+	dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+		NSFileManager *files = [NSFileManager defaultManager];
+		NSURL *rootURL = [NSURL fileURLWithPath:root isDirectory:YES];
+		NSDirectoryEnumerator *enumerator = [files enumeratorAtURL:rootURL includingPropertiesForKeys:@[NSURLIsDirectoryKey] options:NSDirectoryEnumerationSkipsHiddenFiles | NSDirectoryEnumerationSkipsPackageDescendants errorHandler:nil];
+		NSSet *skipped = [NSSet setWithArray:@[@"node_modules", @"build", @"DerivedData", @"Pods", @"dist", @"target", @"__pycache__"]];
+		NSString *composedRoot = root.precomposedStringWithCanonicalMapping;
+		NSString *prefix = [composedRoot hasSuffix:@"/"] ? composedRoot : [composedRoot stringByAppendingString:@"/"];
+		NSMutableArray<NSString *> *found = [NSMutableArray array];
+		for (NSURL *url in enumerator) {
+			NSNumber *directory = nil;
+			[url getResourceValue:&directory forKey:NSURLIsDirectoryKey error:nil];
+			if (directory.boolValue) {
+				if ([skipped containsObject:url.lastPathComponent]) {
+					[enumerator skipDescendants];
+				}
+				continue;
+			}
+			NSString *full = (url.path ?: @"").precomposedStringWithCanonicalMapping;
+			if ([full hasPrefix:prefix]) {
+				[found addObject:[full substringFromIndex:prefix.length]];
+			}
+			if (found.count >= 30000) {
+				break;
+			}
+		}
+		dispatch_async(dispatch_get_main_queue(), ^{
+			if (generation != self->_projectIndexGeneration) {
+				return;
+			}
+			self->_projectFiles = found;
+			if (self->_quickOpenPanel.visible) {
+				[self reloadQuickOpen];
+			}
+		});
+	});
+}
+
 - (void)reloadQuickOpen {
-	NSString *query = _quickOpenField.stringValue.lowercaseString ?: @"";
+	NSString *query = _quickOpenField.stringValue ?: @"";
 	NSMutableArray *rows = [NSMutableArray array];
 	NSMutableSet *seen = [NSMutableSet set];
+	NSMutableArray *tabs = [NSMutableArray array];
 	for (DocumentTab *document in _documents) {
 		NSString *name = document.displayName ?: @"Untitled";
 		NSString *path = document.path ?: @"";
-		if (query.length && [name.lowercaseString rangeOfString:query].location == NSNotFound && [path.lowercaseString rangeOfString:query].location == NSNotFound) {
+		NSInteger score = NppFuzzyScore(query, path.length ? path : name);
+		if (score < 0) {
 			continue;
 		}
-		[rows addObject:@{@"name": name, @"where": path.length ? path : @"Open tab", @"path": path, @"open": @YES}];
+		[tabs addObject:@{@"name": name, @"where": path.length ? path.stringByDeletingLastPathComponent.stringByAbbreviatingWithTildeInPath : NppL(@"Open tab"), @"path": path, @"open": @YES, @"score": @(score)}];
 		if (path.length) {
-			[seen addObject:path];
+			[seen addObject:path.precomposedStringWithCanonicalMapping];
+		}
+	}
+	[rows addObjectsFromArray:[tabs sortedArrayUsingDescriptors:@[[NSSortDescriptor sortDescriptorWithKey:@"score" ascending:NO]]]];
+	NSString *root = _projectFilesRoot;
+	if (root.length && [root isEqualToString:_folderRoot]) {
+		NSMutableArray *project = [NSMutableArray array];
+		for (NSString *relative in _projectFiles) {
+			NSInteger score = NppFuzzyScore(query, relative);
+			if (score < 0) {
+				continue;
+			}
+			NSString *path = [root stringByAppendingPathComponent:relative];
+			if ([seen containsObject:path.precomposedStringWithCanonicalMapping]) {
+				continue;
+			}
+			NSString *folder = relative.stringByDeletingLastPathComponent;
+			[project addObject:@{@"name": relative.lastPathComponent, @"where": folder.length ? folder : root.lastPathComponent, @"path": path, @"open": @NO, @"score": @(score)}];
+		}
+		[project sortUsingDescriptors:@[[NSSortDescriptor sortDescriptorWithKey:@"score" ascending:NO]]];
+		NSArray *top = project.count > 300 ? [project subarrayWithRange:NSMakeRange(0, 300)] : project;
+		for (NSDictionary *entry in top) {
+			[rows addObject:entry];
+			[seen addObject:[entry[@"path"] precomposedStringWithCanonicalMapping]];
 		}
 	}
 	for (NSString *path in [[NSUserDefaults standardUserDefaults] arrayForKey:@"recentFiles"]) {
-		if ([seen containsObject:path]) {
+		if ([seen containsObject:path.precomposedStringWithCanonicalMapping]) {
 			continue;
 		}
 		NSString *name = path.lastPathComponent ?: path;
-		if (query.length && [name.lowercaseString rangeOfString:query].location == NSNotFound && [path.lowercaseString rangeOfString:query].location == NSNotFound) {
+		if (NppFuzzyScore(query, path) < 0) {
 			continue;
 		}
-		[rows addObject:@{@"name": name, @"where": path, @"path": path, @"open": @NO}];
+		[rows addObject:@{@"name": name, @"where": path.stringByDeletingLastPathComponent.stringByAbbreviatingWithTildeInPath, @"path": path, @"open": @NO}];
 	}
 	_quickOpenRows = rows;
 	[_quickOpenTable reloadData];
@@ -6731,7 +8645,8 @@ static NSString *const kSourceURL = @"https://github.com/konstantinosdimitriou-s
 	button.bezelStyle = NSBezelStyleTexturedRounded;
 	button.imageScaling = NSImageScaleProportionallyDown;
 	button.imagePosition = NSImageOnly;
-	button.bordered = YES;
+	button.bordered = NO;
+	button.contentTintColor = NSColor.secondaryLabelColor;
 	button.title = @"";
 	button.toolTip = NppL(tip);
 	return button;
@@ -6748,7 +8663,7 @@ static NSString *const kSourceURL = @"https://github.com/konstantinosdimitriou-s
 	glyph.tag = 6;
 	NSTextField *title = [NSTextField labelWithString:NppL(@"Folder")];
 	title.frame = NSMakeRect(30, 0, 150, 18);
-	title.font = [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold];
+	title.font = [NSFont systemFontOfSize:14 weight:NSFontWeightSemibold];
 	title.lineBreakMode = NSLineBreakByTruncatingTail;
 	title.tag = 1;
 	NSButton *up = [self sidebarButton:@"chevron.up" tip:@"Enclosing folder" action:@selector(folderUp:)];
@@ -6760,20 +8675,23 @@ static NSString *const kSourceURL = @"https://github.com/konstantinosdimitriou-s
 	NSTextField *path = [[NSTextField alloc] initWithFrame:NSMakeRect(8, 0, 260, 22)];
 	path.tag = 2;
 	path.bezelStyle = NSTextFieldRoundedBezel;
-	path.placeholderString = @"Folder path";
-	path.font = [NSFont systemFontOfSize:11];
+	path.placeholderString = NppL(@"Folder path");
+	path.font = [NSFont monospacedSystemFontOfSize:11 weight:NSFontWeightRegular];
 	path.textColor = NSColor.secondaryLabelColor;
 	path.lineBreakMode = NSLineBreakByTruncatingHead;
 	NSTextFieldCell *pathCell = path.cell;
 	pathCell.wraps = NO;
-	pathCell.scrollable = YES;
+	// Not scrollable, so the head is truncated and the folder's own name stays visible.
+	pathCell.scrollable = NO;
+	pathCell.truncatesLastVisibleLine = YES;
 	path.target = self;
 	path.action = @selector(commitFolderPath:);
-	path.toolTip = @"Type a folder path and press Return";
+	path.toolTip = NppL(@"Type a folder path and press Return");
 	_folderFindField = [[NSSearchField alloc] initWithFrame:NSMakeRect(8, 0, 260, 22)];
 	_folderFindField.tag = 7;
 	_folderFindField.placeholderString = NppL(@"Find a file");
-	_folderFindField.font = [NSFont systemFontOfSize:12];
+	_folderFindField.font = [NSFont systemFontOfSize:13];
+	_folderFindField.controlSize = NSControlSizeLarge;
 	_folderFindField.sendsSearchStringImmediately = YES;
 	_folderFindField.sendsWholeSearchString = NO;
 	_folderFindField.target = self;
@@ -6788,7 +8706,7 @@ static NSString *const kSourceURL = @"https://github.com/konstantinosdimitriou-s
 	scroll.identifier = @"npp.folder";
 	_folderOutline = [[NSOutlineView alloc] initWithFrame:NSMakeRect(0, 0, 280, 320)];
 	NSTableColumn *column = [[NSTableColumn alloc] initWithIdentifier:@"name"];
-	column.title = @"Name";
+	column.title = NppL(@"Name");
 	column.width = 250;
 	[_folderOutline addTableColumn:column];
 	_folderOutline.outlineTableColumn = column;
@@ -6796,10 +8714,13 @@ static NSString *const kSourceURL = @"https://github.com/konstantinosdimitriou-s
 	_folderOutline.dataSource = self;
 	_folderOutline.delegate = self;
 	_folderOutline.doubleAction = @selector(openFolderItem:);
+	NSMenu *folderMenu = [[NSMenu alloc] initWithTitle:@"Folder"];
+	folderMenu.delegate = (id<NSMenuDelegate>)self;
+	_folderOutline.menu = folderMenu;
 	_folderOutline.target = self;
 	_folderOutline.tag = 901;
 	_folderOutline.style = NSTableViewStyleSourceList;
-	_folderOutline.rowHeight = 24;
+	_folderOutline.rowHeight = 28;
 	_folderOutline.intercellSpacing = NSMakeSize(0, 1);
 	_folderOutline.indentationPerLevel = 14;
 	_folderOutline.backgroundColor = NSColor.clearColor;
@@ -6815,10 +8736,10 @@ static NSString *const kSourceURL = @"https://github.com/konstantinosdimitriou-s
 	outlineScroll.hidden = YES;
 	_outlineTable = [[NSTableView alloc] initWithFrame:NSMakeRect(0, 0, 280, 320)];
 	NSTableColumn *symbolColumn = [[NSTableColumn alloc] initWithIdentifier:@"name"];
-	symbolColumn.title = @"Symbol";
+	symbolColumn.title = NppL(@"Symbol");
 	symbolColumn.width = 190;
 	NSTableColumn *lineColumn = [[NSTableColumn alloc] initWithIdentifier:@"line"];
-	lineColumn.title = @"Line";
+	lineColumn.title = NppL(@"Line");
 	lineColumn.width = 48;
 	[_outlineTable addTableColumn:symbolColumn];
 	[_outlineTable addTableColumn:lineColumn];
@@ -6844,29 +8765,50 @@ static NSString *const kSourceURL = @"https://github.com/konstantinosdimitriou-s
 	}
 	CGFloat height = _sidebar.bounds.size.height;
 	CGFloat width = _sidebar.bounds.size.width;
-	_sidebar.layer.backgroundColor = NSColor.controlBackgroundColor.CGColor;
-	CGFloat listTop = _sidebarPage == 1 ? 36 : 96;
-	_folderFindField.placeholderString = NppL(@"Find a file");
+	[_sidebar.effectiveAppearance performAsCurrentDrawingAppearance:^{
+		self->_sidebar.layer.backgroundColor = NSColor.windowBackgroundColor.CGColor;
+	}];
+	CGFloat listTop = _sidebarPage == 1 ? 44 : 112;
+	_folderFindField.placeholderString = NppL(@"Filter files");
+	[self refreshShortcutHints];
+	NSView *edge = nil;
+	for (NSView *view in _sidebar.subviews) {
+		if ([view.identifier isEqualToString:@"npp.sidebar.edge"]) {
+			edge = view;
+		}
+	}
+	if (!edge) {
+		edge = [[NSView alloc] initWithFrame:NSZeroRect];
+		edge.identifier = @"npp.sidebar.edge";
+		edge.wantsLayer = YES;
+		[_sidebar addSubview:edge];
+	}
+	[_sidebar.effectiveAppearance performAsCurrentDrawingAppearance:^{
+		edge.layer.backgroundColor = NSColor.separatorColor.CGColor;
+	}];
+	edge.frame = NSMakeRect(width - 1, 0, 1, height);
 	for (NSView *view in _sidebar.subviews) {
 		if (view.tag == 6) {
-			view.frame = NSMakeRect(10, height - 26, 16, 16);
+			view.frame = NSMakeRect(16, height - 30, 18, 18);
 		} else if (view.tag == 1) {
-			view.frame = NSMakeRect(32, height - 26, MAX(40, width - 124), 18);
+			view.frame = NSMakeRect(42, height - 30, MAX(40, width - 140), 18);
 		} else if (view.tag == 3) {
-			view.frame = NSMakeRect(width - 90, height - 28, 26, 22);
+			view.frame = NSMakeRect(width - 96, height - 32, 26, 22);
 			view.hidden = _sidebarPage == 1;
 		} else if (view.tag == 5) {
-			view.frame = NSMakeRect(width - 60, height - 28, 26, 22);
+			view.frame = NSMakeRect(width - 66, height - 32, 26, 22);
 		} else if (view.tag == 4) {
-			view.frame = NSMakeRect(width - 30, height - 28, 26, 22);
+			view.frame = NSMakeRect(width - 36, height - 32, 26, 22);
 		} else if (view.tag == 2) {
-			view.frame = NSMakeRect(8, height - 56, MAX(40, width - 16), 22);
+			// Full folder path, editable: type a path and press Return to open it.
+			view.frame = NSMakeRect(14, height - 62, MAX(40, width - 28), 24);
 			view.hidden = _sidebarPage == 1;
 		} else if (view.tag == 7) {
-			view.frame = NSMakeRect(8, height - 84, MAX(40, width - 16), 22);
+			view.frame = NSMakeRect(14, height - 100, MAX(40, width - 28), 28);
 			view.hidden = _sidebarPage == 1;
 		} else if ([view.identifier isEqualToString:@"npp.sidebar.rule"]) {
 			view.frame = NSMakeRect(8, height - listTop, MAX(0, width - 16), 1);
+			view.hidden = YES;
 		} else if ([view.identifier isEqualToString:@"npp.folder"]) {
 			view.hidden = _sidebarPage == 1;
 			view.frame = NSMakeRect(0, 0, width, MAX(0, height - listTop));
@@ -6880,7 +8822,7 @@ static NSString *const kSourceURL = @"https://github.com/konstantinosdimitriou-s
 	}
 	_sidebar.clipsToBounds = YES;
 	if (_folderFindField && _sidebarPage != 1) {
-		_folderFindField.frame = NSMakeRect(8, MAX(0, height - 84), MAX(40, width - 16), 22);
+		_folderFindField.frame = NSMakeRect(14, MAX(0, height - 100), MAX(40, width - 28), 28);
 	}
 }
 
@@ -6918,9 +8860,14 @@ static NSString *const kSourceURL = @"https://github.com/konstantinosdimitriou-s
 	title.stringValue = path.lastPathComponent.length ? path.lastPathComponent : path;
 	title.toolTip = path;
 	NSTextField *pathField = [_sidebar viewWithTag:2];
-	// Show home-relative paths as ~/… (inside the App Sandbox, ~ is the app container).
-	pathField.stringValue = path.stringByAbbreviatingWithTildeInPath;
+	pathField.stringValue = path ?: @"";
 	pathField.toolTip = path;
+	// Keep the caret in the editor: a focused path field would show the start of the path, not its end.
+	NSResponder *responder = _window.firstResponder;
+	if (responder == pathField || ([responder isKindOfClass:[NSTextView class]] && ((NSTextView *)responder).delegate == (id)pathField)) {
+		DocumentTab *current = [self currentDocument];
+		[_window makeFirstResponder:current.editor ?: (NSResponder *)_workspace];
+	}
 	[_folderOutline reloadData];
 	[_folderOutline expandItem:nil expandChildren:NO];
 	_workspace.sidebarVisible = YES;
@@ -6933,12 +8880,12 @@ static NSString *const kSourceURL = @"https://github.com/konstantinosdimitriou-s
 	(void)sender;
 	if (_settings.confirmClose) {
 		NSAlert *alert = [NSAlert new];
-		alert.messageText = @"Hide the folder?";
+		alert.messageText = NppL(@"Hide the folder?");
 		alert.informativeText = _folderRoot.length
 			? [_folderRoot stringByAppendingString:@"\n\nYou can turn off these prompts in Preferences."]
 			: @"You can turn off these prompts in Preferences.";
-		[alert addButtonWithTitle:@"Hide"];
-		[alert addButtonWithTitle:@"Cancel"];
+		[alert addButtonWithTitle:NppL(@"Hide")];
+		[alert addButtonWithTitle:NppL(@"Cancel")];
 		if ([alert runModal] != NSAlertFirstButtonReturn) {
 			return;
 		}
@@ -6967,7 +8914,7 @@ static NSString *const kSourceURL = @"https://github.com/konstantinosdimitriou-s
 	path = path.stringByStandardizingPath;
 	BOOL directory = NO;
 	if (path.length == 0 || ![[NSFileManager defaultManager] fileExistsAtPath:path isDirectory:&directory]) {
-		pathField.stringValue = _folderRoot.stringByAbbreviatingWithTildeInPath ?: @"";
+		pathField.stringValue = _folderRoot ?: @"";
 		[self alert:@"That path does not exist."];
 		return;
 	}
@@ -7184,8 +9131,8 @@ static NSArray<NSDictionary *> *NppCollectFolderMatches(NSString *root, NSString
 	cell.textField.stringValue = node.name ?: @"";
 	cell.textField.textColor = node.path.length ? NSColor.labelColor : NSColor.secondaryLabelColor;
 	cell.textField.font = node.directory
-		? [NSFont systemFontOfSize:12 weight:NSFontWeightMedium]
-		: [NSFont systemFontOfSize:12];
+		? [NSFont systemFontOfSize:13 weight:NSFontWeightMedium]
+		: [NSFont systemFontOfSize:13];
 	cell.toolTip = node.path.length ? node.path : node.name;
 	return cell;
 }
@@ -7209,6 +9156,339 @@ static NSArray<NSDictionary *> *NppCollectFolderMatches(NSString *root, NSString
 - (void)openFolderItem:(id)sender {
 	(void)sender;
 	[self openFolderNode:[_folderOutline itemAtRow:_folderOutline.clickedRow]];
+}
+
+#pragma mark Folder sidebar context menu
+
+- (void)menuNeedsUpdate:(NSMenu *)menu {
+	if (menu != _folderOutline.menu) {
+		return;
+	}
+	[menu removeAllItems];
+	NSInteger row = _folderOutline.clickedRow;
+	NppFolderNode *node = row >= 0 ? [_folderOutline itemAtRow:row] : nil;
+	if (![node isKindOfClass:[NppFolderNode class]] || node.path.length == 0) {
+		node = _folderRootNode;
+	}
+	if (node.path.length == 0) {
+		return;
+	}
+	NSMenuItem *(^add)(NSString *, NSString *, SEL) = ^NSMenuItem *(NSString *title, NSString *symbol, SEL action) {
+		NSMenuItem *item = [menu addItemWithTitle:NppL(title) action:action keyEquivalent:@""];
+		item.target = self;
+		item.representedObject = node;
+		[self applyMenuIcon:symbol toItem:item];
+		return item;
+	};
+	BOOL isRoot = node == _folderRootNode;
+	if (node.directory) {
+		if (!isRoot) {
+			BOOL expanded = [_folderOutline isItemExpanded:node];
+			add(expanded ? @"Collapse" : @"Expand", expanded ? @"chevron.down" : @"chevron.right", @selector(folderMenuToggleExpand:));
+			add(@"Show This Folder Only", @"folder", @selector(folderMenuShowFolder:));
+			[menu addItem:[NSMenuItem separatorItem]];
+		}
+		add(@"New File…", @"doc.badge.plus", @selector(folderMenuNewFile:));
+		add(@"New Folder…", @"folder.badge.plus", @selector(folderMenuNewFolder:));
+		add(@"Find in Folder…", @"doc.text.magnifyingglass", @selector(folderMenuFindInFolder:));
+	} else {
+		add(@"Open", @"doc", @selector(folderMenuOpen:));
+		add(@"Open to the Side", @"rectangle.split.2x1", @selector(folderMenuOpenToSide:));
+	}
+	[menu addItem:[NSMenuItem separatorItem]];
+	add(@"Reveal in Finder", @"folder", @selector(folderMenuReveal:));
+	add(@"Copy Path", @"doc.on.doc", @selector(folderMenuCopyPath:));
+	if (!isRoot) {
+		add(@"Copy Relative Path", @"doc.on.doc", @selector(folderMenuCopyRelativePath:));
+		[menu addItem:[NSMenuItem separatorItem]];
+		add(@"Rename…", @"pencil", @selector(folderMenuRename:));
+		add(@"Duplicate", @"plus.square.on.square", @selector(folderMenuDuplicate:));
+		add(@"Move to Trash", @"trash", @selector(folderMenuTrash:));
+	}
+	[menu addItem:[NSMenuItem separatorItem]];
+	add(@"Refresh", @"arrow.clockwise", @selector(folderMenuRefresh:));
+}
+
+- (NppFolderNode *)folderMenuNode:(id)sender {
+	id node = [sender isKindOfClass:[NSMenuItem class]] ? ((NSMenuItem *)sender).representedObject : nil;
+	return [node isKindOfClass:[NppFolderNode class]] ? node : nil;
+}
+
+// Reloads the folder that holds `path` (or the whole tree when it is the root).
+- (void)reloadFolderContaining:(NSString *)path {
+	NSString *parentPath = path.stringByDeletingLastPathComponent;
+	NppFolderNode *parent = nil;
+	for (NSInteger row = 0; row < _folderOutline.numberOfRows; row++) {
+		NppFolderNode *node = [_folderOutline itemAtRow:row];
+		if ([node isKindOfClass:[NppFolderNode class]] && node.directory && [node.path isEqualToString:parentPath]) {
+			parent = node;
+			break;
+		}
+	}
+	if (!parent || [parentPath isEqualToString:_folderRootNode.path]) {
+		_folderRootNode.loaded = NO;
+		_folderRootNode.children = nil;
+		NSMutableArray<NSString *> *expanded = [NSMutableArray array];
+		for (NSInteger row = 0; row < _folderOutline.numberOfRows; row++) {
+			NppFolderNode *node = [_folderOutline itemAtRow:row];
+			if ([node isKindOfClass:[NppFolderNode class]] && [_folderOutline isItemExpanded:node]) {
+				[expanded addObject:node.path];
+			}
+		}
+		[_folderOutline reloadData];
+		// Expand again what was open, parents before children.
+		for (NSString *open in expanded) {
+			for (NSInteger row = 0; row < _folderOutline.numberOfRows; row++) {
+				NppFolderNode *node = [_folderOutline itemAtRow:row];
+				if ([node isKindOfClass:[NppFolderNode class]] && [node.path isEqualToString:open]) {
+					[_folderOutline expandItem:node];
+					break;
+				}
+			}
+		}
+		return;
+	}
+	parent.loaded = NO;
+	parent.children = nil;
+	[_folderOutline reloadItem:parent reloadChildren:YES];
+	[_folderOutline expandItem:parent];
+}
+
+- (void)selectFolderPath:(NSString *)path {
+	for (NSInteger row = 0; row < _folderOutline.numberOfRows; row++) {
+		NppFolderNode *node = [_folderOutline itemAtRow:row];
+		if ([node isKindOfClass:[NppFolderNode class]] && [node.path isEqualToString:path]) {
+			[_folderOutline selectRowIndexes:[NSIndexSet indexSetWithIndex:(NSUInteger)row] byExtendingSelection:NO];
+			[_folderOutline scrollRowToVisible:row];
+			return;
+		}
+	}
+}
+
+- (NSString *)askForName:(NSString *)message initial:(NSString *)initial button:(NSString *)button {
+	NSAlert *alert = [NSAlert new];
+	alert.messageText = NppL(message);
+	NSTextField *field = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, 280, 24)];
+	field.stringValue = initial ?: @"";
+	alert.accessoryView = field;
+	[alert addButtonWithTitle:NppL(button)];
+	[alert addButtonWithTitle:NppL(@"Cancel")];
+	alert.window.initialFirstResponder = field;
+	// Select the name without its extension, as Finder does.
+	dispatch_async(dispatch_get_main_queue(), ^{
+		NSText *editor = field.currentEditor;
+		NSString *stem = initial.stringByDeletingPathExtension;
+		if (editor && stem.length) {
+			editor.selectedRange = NSMakeRange(0, stem.length);
+		}
+	});
+	if ([alert runModal] != NSAlertFirstButtonReturn) {
+		return nil;
+	}
+	NSString *name = [field.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+	if (name.length == 0 || [name containsString:@"/"] || [name isEqualToString:@"."] || [name isEqualToString:@".."]) {
+		[self alert:@"That name is not valid."];
+		return nil;
+	}
+	return name;
+}
+
+- (void)folderMenuToggleExpand:(id)sender {
+	NppFolderNode *node = [self folderMenuNode:sender];
+	if ([_folderOutline isItemExpanded:node]) {
+		[_folderOutline collapseItem:node];
+	} else {
+		[_folderOutline expandItem:node];
+	}
+}
+
+- (void)folderMenuShowFolder:(id)sender {
+	NppFolderNode *node = [self folderMenuNode:sender];
+	if (node.directory) {
+		[self showFolderAtPath:node.path];
+	}
+}
+
+- (void)folderMenuOpen:(id)sender {
+	[self openFolderNode:[self folderMenuNode:sender]];
+}
+
+- (void)folderMenuOpenToSide:(id)sender {
+	NppFolderNode *node = [self folderMenuNode:sender];
+	if (!node || node.directory) {
+		return;
+	}
+	[self openFolderNode:node];
+	DocumentTab *document = [self documentForPath:node.path];
+	NSInteger pane = [self paneIndexOfDocument:document];
+	if (document && pane != NSNotFound) {
+		[self splitDocument:document besidePane:pane onRight:YES];
+	}
+}
+
+- (void)folderMenuFindInFolder:(id)sender {
+	NppFolderNode *node = [self folderMenuNode:sender];
+	if (!node.directory) {
+		return;
+	}
+	_filesDirectory.stringValue = node.path;
+	[self presentFindInFilesReplacing:NO];
+	_filesDirectory.stringValue = node.path;
+}
+
+- (void)folderMenuReveal:(id)sender {
+	NppFolderNode *node = [self folderMenuNode:sender];
+	if (node.path.length) {
+		[[NSWorkspace sharedWorkspace] activateFileViewerSelectingURLs:@[[NSURL fileURLWithPath:node.path]]];
+	}
+}
+
+- (void)folderMenuCopyPath:(id)sender {
+	NppFolderNode *node = [self folderMenuNode:sender];
+	if (node.path.length) {
+		[NSPasteboard.generalPasteboard clearContents];
+		[NSPasteboard.generalPasteboard setString:node.path forType:NSPasteboardTypeString];
+		[self setStatusText:@"Path copied."];
+	}
+}
+
+- (void)folderMenuCopyRelativePath:(id)sender {
+	NppFolderNode *node = [self folderMenuNode:sender];
+	NSString *root = _folderRootNode.path;
+	NSString *relative = node.path;
+	if (root.length && [relative hasPrefix:[root stringByAppendingString:@"/"]]) {
+		relative = [relative substringFromIndex:root.length + 1];
+	}
+	if (relative.length) {
+		[NSPasteboard.generalPasteboard clearContents];
+		[NSPasteboard.generalPasteboard setString:relative forType:NSPasteboardTypeString];
+		[self setStatusText:@"Relative path copied."];
+	}
+}
+
+- (void)folderMenuNewFile:(id)sender {
+	NppFolderNode *node = [self folderMenuNode:sender];
+	NSString *name = [self askForName:@"New file name" initial:@"untitled.txt" button:@"Create"];
+	if (!name) {
+		return;
+	}
+	NSString *path = [node.path stringByAppendingPathComponent:name];
+	if ([[NSFileManager defaultManager] fileExistsAtPath:path]) {
+		[self alert:@"A file or folder with that name already exists."];
+		return;
+	}
+	if (![[NSData data] writeToFile:path options:NSDataWritingWithoutOverwriting error:nil]) {
+		[self alert:@"The file could not be created."];
+		return;
+	}
+	[_folderOutline expandItem:node];
+	[self reloadFolderContaining:path];
+	[self openPath:path];
+	[self selectFolderPath:path];
+}
+
+- (void)folderMenuNewFolder:(id)sender {
+	NppFolderNode *node = [self folderMenuNode:sender];
+	NSString *name = [self askForName:@"New folder name" initial:@"New Folder" button:@"Create"];
+	if (!name) {
+		return;
+	}
+	NSString *path = [node.path stringByAppendingPathComponent:name];
+	NSError *error = nil;
+	if (![[NSFileManager defaultManager] createDirectoryAtPath:path withIntermediateDirectories:NO attributes:nil error:&error]) {
+		[self alert:error.localizedDescription ?: @"The folder could not be created."];
+		return;
+	}
+	[_folderOutline expandItem:node];
+	[self reloadFolderContaining:path];
+	[self selectFolderPath:path];
+}
+
+// Points open tabs at their file's new location after a rename.
+- (void)movedPath:(NSString *)oldPath to:(NSString *)newPath {
+	NSString *prefix = [oldPath stringByAppendingString:@"/"];
+	for (DocumentTab *document in _documents) {
+		if (document.path.length == 0) {
+			continue;
+		}
+		if ([document.path isEqualToString:oldPath]) {
+			document.path = newPath;
+			document.displayName = newPath.lastPathComponent;
+		} else if ([document.path hasPrefix:prefix]) {
+			document.path = [newPath stringByAppendingPathComponent:[document.path substringFromIndex:prefix.length]];
+		}
+	}
+	[self rebuildTabStrip];
+	[self refreshStatus];
+}
+
+- (void)folderMenuRename:(id)sender {
+	NppFolderNode *node = [self folderMenuNode:sender];
+	NSString *name = [self askForName:@"Rename" initial:node.name button:@"Rename"];
+	if (!name || [name isEqualToString:node.name]) {
+		return;
+	}
+	NSString *target = [node.path.stringByDeletingLastPathComponent stringByAppendingPathComponent:name];
+	NSError *error = nil;
+	if ([[NSFileManager defaultManager] fileExistsAtPath:target] || ![[NSFileManager defaultManager] moveItemAtPath:node.path toPath:target error:&error]) {
+		[self alert:error.localizedDescription ?: @"A file or folder with that name already exists."];
+		return;
+	}
+	NSString *old = node.path;
+	[self movedPath:old to:target];
+	[self reloadFolderContaining:target];
+	[self selectFolderPath:target];
+}
+
+- (void)folderMenuDuplicate:(id)sender {
+	NppFolderNode *node = [self folderMenuNode:sender];
+	NSString *directory = node.path.stringByDeletingLastPathComponent;
+	NSString *stem = node.name.stringByDeletingPathExtension;
+	NSString *extension = node.directory ? @"" : node.name.pathExtension;
+	NSString *target = nil;
+	for (NSInteger copy = 1; copy < 100; copy++) {
+		NSString *suffix = copy == 1 ? @" copy" : [NSString stringWithFormat:@" copy %ld", (long)copy];
+		NSString *candidate = [stem stringByAppendingString:suffix];
+		if (extension.length) {
+			candidate = [candidate stringByAppendingPathExtension:extension];
+		}
+		candidate = [directory stringByAppendingPathComponent:candidate];
+		if (![[NSFileManager defaultManager] fileExistsAtPath:candidate]) {
+			target = candidate;
+			break;
+		}
+	}
+	NSError *error = nil;
+	if (!target || ![[NSFileManager defaultManager] copyItemAtPath:node.path toPath:target error:&error]) {
+		[self alert:error.localizedDescription ?: @"The copy could not be made."];
+		return;
+	}
+	[self reloadFolderContaining:target];
+	[self selectFolderPath:target];
+}
+
+- (void)folderMenuTrash:(id)sender {
+	NppFolderNode *node = [self folderMenuNode:sender];
+	NSAlert *alert = [NSAlert new];
+	alert.messageText = [NSString stringWithFormat:NppL(@"Move “%@” to the Trash?"), node.name];
+	alert.informativeText = NppL(@"You can put it back from the Trash in Finder.");
+	[alert addButtonWithTitle:NppL(@"Move to Trash")];
+	[alert addButtonWithTitle:NppL(@"Cancel")];
+	if ([alert runModal] != NSAlertFirstButtonReturn) {
+		return;
+	}
+	NSError *error = nil;
+	if (![[NSFileManager defaultManager] trashItemAtURL:[NSURL fileURLWithPath:node.path] resultingItemURL:nil error:&error]) {
+		[self alert:error.localizedDescription ?: @"It could not be moved to the Trash."];
+		return;
+	}
+	[self reloadFolderContaining:node.path];
+}
+
+- (void)folderMenuRefresh:(id)sender {
+	NppFolderNode *node = [self folderMenuNode:sender];
+	// A folder reloads itself; a file reloads the folder it is in.
+	[self reloadFolderContaining:node.directory ? [node.path stringByAppendingPathComponent:@"*"] : node.path];
 }
 
 - (NSURL *)pluginsDirectory {
@@ -7377,13 +9657,25 @@ static NSArray<NSDictionary *> *NppCollectFolderMatches(NSString *root, NSString
 			document.missingOnDiskNoted = YES;
 			_showingReloadPrompt = YES;
 			NSAlert *alert = [NSAlert new];
-			alert.messageText = @"The file doesn't exist anymore.";
-			alert.informativeText = [NSString stringWithFormat:@"%@\n\nKeep this file in the editor?", document.path];
-			[alert addButtonWithTitle:@"Keep"];
-			[alert addButtonWithTitle:@"Close"];
+			alert.messageText = NppL(@"The file doesn't exist anymore.");
+			BOOL unsaved = document.dirty;
+			alert.informativeText = unsaved
+				? [NSString stringWithFormat:@"%@\n\nIt has changes that were never saved. Keep it in the editor, save it somewhere else, or close it and lose the changes?", document.path]
+				: [NSString stringWithFormat:@"%@\n\nKeep this file in the editor?", document.path];
+			[alert addButtonWithTitle:NppL(@"Keep")];
+			if (unsaved) {
+				[alert addButtonWithTitle:NppL(@"Save As…")];
+				[alert addButtonWithTitle:NppL(@"Close and Discard")];
+				alert.buttons.lastObject.hasDestructiveAction = YES;
+			} else {
+				[alert addButtonWithTitle:NppL(@"Close")];
+			}
 			NSModalResponse response = [alert runModal];
 			_showingReloadPrompt = NO;
-			if (response != NSAlertFirstButtonReturn) {
+			if (unsaved && response == NSAlertSecondButtonReturn) {
+				[_tabs selectTabViewItem:[self itemForDocument:document]];
+				[self saveDocumentAs:nil];
+			} else if ((unsaved && response == NSAlertThirdButtonReturn) || (!unsaved && response == NSAlertSecondButtonReturn)) {
 				[_tabs selectTabViewItem:[self itemForDocument:document]];
 				document.dirty = NO;
 				[self closeDocument:nil];
@@ -7403,12 +9695,12 @@ static NSArray<NSDictionary *> *NppCollectFolderMatches(NSString *root, NSString
 		_showingReloadPrompt = YES;
 		[_tabs selectTabViewItem:[self itemForDocument:document]];
 		NSAlert *alert = [NSAlert new];
-		alert.messageText = @"This file has been modified by another program.";
+		alert.messageText = NppL(@"This file has been modified by another program.");
 		alert.informativeText = document.dirty
 			? [NSString stringWithFormat:@"%@\n\nReload it and lose the changes made in Simeiomatarion?", document.path]
 			: [NSString stringWithFormat:@"%@\n\nReload it?", document.path];
-		[alert addButtonWithTitle:@"Reload"];
-		[alert addButtonWithTitle:document.dirty ? @"Keep my changes" : @"Keep"];
+		[alert addButtonWithTitle:NppL(@"Reload")];
+		[alert addButtonWithTitle:NppL(document.dirty ? @"Keep my changes" : @"Keep")];
 		NSModalResponse response = [alert runModal];
 		_showingReloadPrompt = NO;
 		if (response == NSAlertFirstButtonReturn) {
@@ -7432,26 +9724,37 @@ static NSArray<NSDictionary *> *NppCollectFolderMatches(NSString *root, NSString
 		return NO;
 	}
 	NSAlert *alert = [NSAlert new];
-	alert.messageText = @"Recover unsaved Simeiomatarion documents?";
+	alert.messageText = NppL(@"Recover unsaved Simeiomatarion documents?");
 	alert.informativeText = [NSString stringWithFormat:@"%lu recovery file(s) were found.", (unsigned long)metas.count];
-	[alert addButtonWithTitle:@"Recover"];
-	[alert addButtonWithTitle:@"Discard"];
+	[alert addButtonWithTitle:NppL(@"Recover")];
+	[alert addButtonWithTitle:NppL(@"Discard")];
 	if ([alert runModal] != NSAlertFirstButtonReturn) {
 		[[NSFileManager defaultManager] removeItemAtURL:directory error:nil];
 		return NO;
 	}
 	for (NSURL *metaURL in metas) {
-		NSDictionary *meta = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfURL:metaURL] options:0 error:nil];
+		NSData *metaData = [NSData dataWithContentsOfURL:metaURL];
+		id parsedMeta = metaData ? [NSJSONSerialization JSONObjectWithData:metaData options:0 error:nil] : nil;
+		// A damaged recovery file still recovers its text, with default settings.
+		NSDictionary *meta = [parsedMeta isKindOfClass:[NSDictionary class]] ? parsedMeta : @{};
+		NSString *(^metaString)(NSString *) = ^NSString *(NSString *key) {
+			id value = meta[key];
+			return [value isKindOfClass:[NSString class]] ? value : nil;
+		};
+		NSInteger (^metaNumber)(NSString *) = ^NSInteger(NSString *key) {
+			id value = meta[key];
+			return [value isKindOfClass:[NSNumber class]] ? [value integerValue] : 0;
+		};
 		NSURL *textURL = [[metaURL URLByDeletingPathExtension] URLByAppendingPathExtension:@"txt"];
 		NSString *text = [NSString stringWithContentsOfURL:textURL encoding:NSUTF8StringEncoding error:nil] ?: @"";
 		DocumentTab *document = [[DocumentTab alloc] initWithFrame:_tabs.bounds];
-		document.path = [meta[@"path"] length] ? meta[@"path"] : nil;
-		document.displayName = [meta[@"displayName"] length] ? meta[@"displayName"] : @"Recovered";
-		document.encoding = (NppTextEncoding)[meta[@"encoding"] intValue];
-		document.eolMode = [meta[@"eol"] intValue];
+		document.path = metaString(@"path").length ? metaString(@"path") : nil;
+		document.displayName = metaString(@"displayName").length ? metaString(@"displayName") : @"Recovered";
+		document.encoding = (NppTextEncoding)metaNumber(@"encoding");
+		document.eolMode = (int)metaNumber(@"eol");
 		[self addDocument:document];
 		[document setUtf8Text:text];
-		[document applyLanguage:[_catalog languageNamed:meta[@"language"] ?: @"normal"] dark:[self darkAppearance]];
+		[document applyLanguage:[_catalog languageNamed:metaString(@"language") ?: @"normal"] ?: [_catalog languageNamed:@"normal"] dark:[self darkAppearance]];
 		document.dirty = YES;
 	}
 	return YES;
@@ -7491,18 +9794,28 @@ static NSArray<NSDictionary *> *NppCollectFolderMatches(NSString *root, NSString
 
 - (void)toggleCsvTable:(id)sender {
 	(void)sender;
-	DocumentTab *document = [self currentDocument];
+	NppOfficeRef *office = [self officeRefForDocument:[self currentDocument]];
+	if (office.kind == NppOfficeKindCSV) {
+		[self setViewMode:office.showTable ? 0 : 2];
+	}
+}
+
+- (void)setCsvTable:(BOOL)show forDocument:(DocumentTab *)document {
 	NppOfficeRef *office = [self officeRefForDocument:document];
 	if (office.kind != NppOfficeKindCSV) {
 		return;
 	}
-	office.showTable = !office.showTable;
+	office.showTable = show;
 	if (office.showTable) {
 		NppCsvView *table = [self csvViewForDocument:document];
 		[table loadCsv:[document utf8Text] ?: @""];
 		if (!table.fitsInTable) {
 			office.showTable = NO;
-			[self alert:@"This CSV is too large for the table."];
+			if (!_csvTooLarge) {
+				_csvTooLarge = [NSHashTable weakObjectsHashTable];
+			}
+			[_csvTooLarge addObject:document];
+			[self setStatusText:@"This CSV is too large for the table."];
 		}
 	}
 	NSInteger pane = [self paneIndexOfDocument:document];
@@ -7568,17 +9881,32 @@ static NSArray<NSDictionary *> *NppCollectFolderMatches(NSString *root, NSString
 }
 
 - (BOOL)restoreSessionAtURL:(NSURL *)url {
-	id json = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfURL:url] options:0 error:nil];
+	NSData *data = [NSData dataWithContentsOfURL:url];
+	id json = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
 	NSArray *items = nil;
 	NSInteger selected = 0;
 	if ([json isKindOfClass:[NSDictionary class]]) {
 		NSDictionary *session = json;
 		items = session[@"documents"];
 		selected = [session[@"selected"] integerValue];
-		NSArray *frame = session[@"frame"];
-		if ([frame isKindOfClass:[NSArray class]] && frame.count == 4) {
-			_savedWindowFrame = NSMakeRect([frame[0] doubleValue], [frame[1] doubleValue], [frame[2] doubleValue], [frame[3] doubleValue]);
-			_hasSavedWindowFrame = _savedWindowFrame.size.width >= 640 && _savedWindowFrame.size.height >= 420;
+		NSRect frame;
+		if (NppFrameFromArray(session[@"frame"], &frame)) {
+			_savedWindowFrame = frame;
+			_hasSavedWindowFrame = YES;
+		}
+		NSDictionary *frames = session[@"frames"];
+		if ([frames isKindOfClass:[NSDictionary class]]) {
+			_windowFrames = [NSMutableDictionary dictionary];
+			for (id key in frames) {
+				if ([key isKindOfClass:[NSString class]] && NppFrameFromArray(frames[key], &frame)) {
+					_windowFrames[key] = NppFrameArray(frame);
+				}
+			}
+			// The frame last used with these displays wins over the last frame overall.
+			if (NppFrameFromArray(_windowFrames[NppDisplayLayoutKey()], &frame) && [self savedFrameIsVisible:frame]) {
+				_savedWindowFrame = frame;
+				_hasSavedWindowFrame = YES;
+			}
 		}
 	} else if ([json isKindOfClass:[NSArray class]]) {
 		items = json;
@@ -7708,6 +10036,14 @@ static NSArray<NSDictionary *> *NppCollectFolderMatches(NSString *root, NSString
 	[self refreshStatus];
 }
 
+- (NSDictionary *)windowFramesForSession:(NSRect)frame {
+	NSMutableDictionary *frames = [_windowFrames mutableCopy] ?: [NSMutableDictionary dictionary];
+	if (_windowPlaced && !(_window.styleMask & NSWindowStyleMaskFullScreen) && frame.size.width >= 640 && frame.size.height >= 420 && CFAbsoluteTimeGetCurrent() - _screensChangedAt >= 3) {
+		frames[NppDisplayLayoutKey()] = NppFrameArray(frame);
+	}
+	return frames;
+}
+
 - (void)saveSession {
 	NSMutableArray *documents = [NSMutableArray array];
 	for (DocumentTab *document in _documents) {
@@ -7767,6 +10103,7 @@ static NSArray<NSDictionary *> *NppCollectFolderMatches(NSString *root, NSString
 		@"selected": @(selected),
 		@"activePane": @(_activePane),
 		@"frame": @[@(frame.origin.x), @(frame.origin.y), @(frame.size.width), @(frame.size.height)],
+		@"frames": [self windowFramesForSession:frame],
 		@"documents": documents,
 		@"panes": panes,
 		@"folder": (_workspace.sidebarVisible && _folderRoot.length) ? _folderRoot : @"",
@@ -7828,12 +10165,12 @@ static NSArray<NSDictionary *> *NppCollectFolderMatches(NSString *root, NSString
 - (void)saveNamedSession:(id)sender {
 	(void)sender;
 	NSAlert *alert = [NSAlert new];
-	alert.messageText = @"Save Session";
+	alert.messageText = NppL(@"Save Session");
 	NSTextField *field = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, 240, 24)];
-	field.placeholderString = @"Name";
+	field.placeholderString = NppL(@"Name");
 	alert.accessoryView = field;
-	[alert addButtonWithTitle:@"Save"];
-	[alert addButtonWithTitle:@"Cancel"];
+	[alert addButtonWithTitle:NppL(@"Save")];
+	[alert addButtonWithTitle:NppL(@"Cancel")];
 	if ([alert runModal] != NSAlertFirstButtonReturn) {
 		return;
 	}
@@ -8219,7 +10556,7 @@ static NSArray<NSDictionary *> *NppCollectFolderMatches(NSString *root, NSString
 
 - (void)reloadOutline {
 	DocumentTab *document = [self currentDocument];
-	_outlineRows = document ? NppOutlineSymbols(document.language, document.lexerName, [document utf8Text] ?: @"") : @[];
+	_outlineRows = document && !document.largeFile ? NppOutlineSymbols(document.language, document.lexerName, [document utf8Text] ?: @"") : @[];
 	[_outlineTable reloadData];
 }
 
@@ -8312,6 +10649,9 @@ static NSArray<NSDictionary *> *NppCollectFolderMatches(NSString *root, NSString
 		[widths addObject:@(MIN(180, MAX(0, length)))];
 	}
 	map.lineWidths = widths;
+	// Files of up to a few thousand lines show their text; longer ones show line bars.
+	long length = [editor message:SCI_GETLENGTH];
+	map.text = (lines <= 3000 && length <= 512 * 1024) ? (editor.string ?: @"") : nil;
 	long first = [editor message:SCI_GETFIRSTVISIBLELINE];
 	long visible = MAX(1, [editor message:SCI_LINESONSCREEN]);
 	map.viewportStart = (CGFloat)first / (CGFloat)lines;
@@ -8587,21 +10927,120 @@ static NSArray<NSDictionary *> *NppCollectFolderMatches(NSString *root, NSString
 		}
 		[slot layoutContents];
 	}
+	NSPopUpButton *views = [_toolbar viewWithTag:705];
+	for (NSMenuItem *item in views.menu.itemArray) {
+		if ([item.identifier isEqualToString:@"npp.toolbar.minimap"]) {
+			item.state = _settings.showMinimap ? NSControlStateValueOn : NSControlStateValueOff;
+		}
+	}
 	[self buildMenus];
 	[self refreshLivePanels];
 }
 
 - (void)attachPreviewToSlot:(NppPaneSlot *)slot {
 	if (!_preview) {
-		_preview = [[WKWebView alloc] initWithFrame:NSZeroRect];
+		WKWebViewConfiguration *configuration = [WKWebViewConfiguration new];
+		// Documents may carry raw HTML; scripts in them never run. The app's own
+		// evaluateJavaScript calls (live update, scroll sync) are not affected.
+		configuration.defaultWebpagePreferences.allowsContentJavaScript = NO;
+		_previewNavigator = [NppPreviewNavigator new];
+		_previewNavigator.owner = self;
+		WKContentWorld *world = WKContentWorld.defaultClientWorld;
+		[configuration.userContentController addScriptMessageHandler:_previewNavigator contentWorld:world name:@"npp"];
+		[configuration.userContentController addUserScript:[[WKUserScript alloc] initWithSource:kNppPreviewScript injectionTime:WKUserScriptInjectionTimeAtDocumentEnd forMainFrameOnly:YES inContentWorld:world]];
+		_previewContent = configuration.userContentController;
+		_previewRulesInstalled = NO;
+		_preview = [[WKWebView alloc] initWithFrame:NSZeroRect configuration:configuration];
 		_preview.identifier = @"npp.preview";
 		_preview.allowsMagnification = YES;
+		_preview.navigationDelegate = _previewNavigator;
 	}
 	_preview.hidden = !_previewVisible;
-	if (_preview.superview != slot) {
+	NSView *previousSlot = _preview.superview;
+	if (previousSlot != slot) {
 		[_preview removeFromSuperview];
 		[slot addSubview:_preview];
+		if ([previousSlot isKindOfClass:[NppPaneSlot class]]) {
+			((NppPaneSlot *)previousSlot).previewFullWidth = NO;
+			[(NppPaneSlot *)previousSlot layoutContents];
+		}
 	}
+	slot.previewFullWidth = _previewOnly;
+	if (_previewOnly && slot.subviews.lastObject != _preview) {
+		[slot addSubview:_preview positioned:NSWindowAbove relativeTo:nil];
+	}
+}
+
+// Remote content in previews: a content rule list blocks every http(s) load
+// (images, styles, fonts, media) in the preview and in the PDF export view unless
+// "Load remote content in previews" is on. Clicked links are not loads: the
+// navigation delegate cancels them and hands them to the default browser.
+- (void)compileRemoteBlockRules:(void (^)(BOOL ok))done {
+	if (_remoteBlockRules) {
+		done(YES);
+		return;
+	}
+	[WKContentRuleListStore.defaultStore compileContentRuleListForIdentifier:@"gr.streamcode.simeiomatarion.block-remote" encodedContentRuleList:NppPreviewRemoteBlockRulesJSON() completionHandler:^(WKContentRuleList *list, NSError *error) {
+		dispatch_async(dispatch_get_main_queue(), ^{
+			if (list) {
+				self->_remoteBlockRules = list;
+			} else {
+				NSLog(@"Simeiomatarion: could not compile the remote content rules: %@", error.localizedDescription);
+				[self setStatusText:@"Remote content could not be blocked, so nothing is shown."];
+			}
+			done(list != nil);
+		});
+	}];
+}
+
+// YES when the preview may load a page now. With remote content off the blocking
+// rules must be in place first, so the first load waits for them to compile.
+- (BOOL)previewRemoteRulesReady {
+	if (NppPreviewLoadsRemoteContent()) {
+		if (_previewRulesInstalled && _remoteBlockRules) {
+			[_previewContent removeContentRuleList:_remoteBlockRules];
+		}
+		_previewRulesInstalled = NO;
+		return YES;
+	}
+	if (!_remoteBlockRules) {
+		if (!_remoteRulesCompiling) {
+			_remoteRulesCompiling = YES;
+			[self compileRemoteBlockRules:^(BOOL ok) {
+				self->_remoteRulesCompiling = NO;
+				if (ok) {
+					[self reloadPreview];
+				}
+			}];
+		}
+		return NO;
+	}
+	if (!_previewRulesInstalled && _previewContent) {
+		[_previewContent addContentRuleList:_remoteBlockRules];
+		_previewRulesInstalled = YES;
+	}
+	return YES;
+}
+
+// Stores the choice and makes the next reloadPreview build the page from scratch.
+- (void)applyLoadRemoteContent:(BOOL)on {
+	NppPreviewSetLoadsRemoteContent(on);
+	_previewShownDocument = nil;
+	_previewShownText = nil;
+}
+
+- (void)toggleRemotePreviewContent:(id)sender {
+	(void)sender;
+	[self applyLoadRemoteContent:!NppPreviewLoadsRemoteContent()];
+	[self buildMenus];
+	[self reloadPreview];
+}
+
+- (NSURL *)previewBaseURLForDocument:(DocumentTab *)document {
+	if (document.path.length == 0) {
+		return nil;
+	}
+	return [NSURL fileURLWithPath:document.path.stringByDeletingLastPathComponent isDirectory:YES];
 }
 
 - (void)reloadPreview {
@@ -8614,22 +11053,508 @@ static NSArray<NSDictionary *> *NppCollectFolderMatches(NSString *root, NSString
 		[self attachPreviewToSlot:slot];
 		[slot layoutContents];
 	}
-	NSString *html = NppPreviewHTML([document utf8Text] ?: @"", document.language, document.lexerName, [self darkAppearance]);
-	[_preview loadHTMLString:html baseURL:nil];
+	if (_previewOnly) {
+		// The editor sits hidden under the preview: keep keystrokes out of it.
+		NSResponder *responder = _window.firstResponder;
+		if ([responder isKindOfClass:[NSView class]] && document.editor && [(NSView *)responder isDescendantOf:document.editor]) {
+			[_window makeFirstResponder:_preview];
+		}
+	}
+	if (![self previewRemoteRulesReady]) {
+		return; // Loads again once the blocking rules are compiled.
+	}
+	NSString *text = [document utf8Text] ?: @"";
+	BOOL dark = [self darkAppearance];
+	NppPreviewKind kind = [self previewKindForDocument:document];
+	NSURL *base = [self previewBaseURLForDocument:document];
+	BOOL samePage = document == _previewShownDocument && dark == _previewShownDark && kind == _previewShownKind && (base == _previewShownBase || [base isEqual:_previewShownBase]);
+	if (samePage && [text isEqualToString:_previewShownText]) {
+		return;
+	}
+	_previewShownText = [text copy];
+	if (samePage && kind != NppPreviewKindHTML && kind != NppPreviewKindNone && !_previewNavigator.loading) {
+		// Swap the body in place so the preview keeps its scroll position while typing.
+		NSString *body = NppPreviewBody(text, kind);
+		NSData *json = [NSJSONSerialization dataWithJSONObject:@[body] options:0 error:nil];
+		NSString *literal = json ? [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding] : @"[\"\"]";
+		__weak AppDelegate *weakSelf = self;
+		[_preview evaluateJavaScript:[NSString stringWithFormat:@"document.body.innerHTML=%@[0];", literal] completionHandler:^(id result, NSError *error) {
+			[weakSelf syncPreviewScroll];
+		}];
+		return;
+	}
+	if (_previewNavigator.loading && _previewLoadStarted && -_previewLoadStarted.timeIntervalSinceNow < 5) {
+		// WebKit drops a file load started while another is still in flight
+		// ("outside the sandbox"), which left the old page on screen: wait for it.
+		_previewReloadPending = YES;
+		_previewShownText = nil;
+		return;
+	}
+	_previewReloadPending = NO;
+	_previewLoadStarted = [NSDate date];
+	_previewShownDocument = document;
+	_previewShownDark = dark;
+	_previewShownKind = kind;
+	_previewShownBase = base;
+	_previewNavigator.loading = YES;
+	_previewNavigator.baseURL = base;
+	NSString *page = NppPreviewPage(text, kind, dark);
+	if (base) {
+		// Pictures and links next to the document need file access, which
+		// loadHTMLString does not grant: load the page from a file instead, with
+		// a <base> so relative paths resolve against the document's folder.
+		NSString *baseTag = [NSString stringWithFormat:@"<base href=\"%@\">", [base.absoluteString stringByReplacingOccurrencesOfString:@"\"" withString:@"%22"]];
+		NSRange head = [page rangeOfString:@"<head>" options:NSCaseInsensitiveSearch];
+		page = head.location != NSNotFound ? [page stringByReplacingCharactersInRange:head withString:[@"<head>" stringByAppendingString:baseTag]] : [baseTag stringByAppendingString:page];
+		// A new file name each time, so no load can be mistaken for a reload.
+		static NSUInteger previewSerial = 0;
+		NSURL *folder = NppPreviewTemporaryFolder();
+		NSURL *file = [folder URLByAppendingPathComponent:[NSString stringWithFormat:@"simeiomatarion-preview-%lu.html", (unsigned long)++previewSerial]];
+		if ([page writeToURL:file atomically:YES encoding:NSUTF8StringEncoding error:nil]) {
+			if (_previewFile && ![_previewFile isEqual:file]) {
+				[[NSFileManager defaultManager] removeItemAtURL:_previewFile error:nil];
+			}
+			_previewFile = file;
+			[_preview loadFileURL:file allowingReadAccessToURL:NppPreviewReadAccessURL(file, base)];
+			return;
+		}
+	}
+	[_preview loadHTMLString:page baseURL:base];
 }
 
-- (void)togglePreview:(id)sender {
+- (NSString *)exportPageForDocument:(DocumentTab *)document kind:(NppPreviewKind)kind withBase:(BOOL)withBase {
+	NSString *page = NppPreviewPage([document utf8Text] ?: @"", kind, NO);
+	NSURL *base = [self previewBaseURLForDocument:document];
+	if (withBase && base) {
+		NSString *baseTag = [NSString stringWithFormat:@"<base href=\"%@\">", [base.absoluteString stringByReplacingOccurrencesOfString:@"\"" withString:@"%22"]];
+		NSRange head = [page rangeOfString:@"<head>" options:NSCaseInsensitiveSearch];
+		page = head.location != NSNotFound ? [page stringByReplacingCharactersInRange:head withString:[@"<head>" stringByAppendingString:baseTag]] : [baseTag stringByAppendingString:page];
+	}
+	return page;
+}
+
+- (NSURL *)askExportURLForDocument:(DocumentTab *)document extension:(NSString *)extension {
+	NSSavePanel *panel = [NSSavePanel savePanel];
+	NSString *name = document.displayName.length ? [document.displayName stringByDeletingPathExtension] : @"Untitled";
+	panel.nameFieldStringValue = [name stringByAppendingPathExtension:extension];
+	if (document.path.length > 0) {
+		panel.directoryURL = [NSURL fileURLWithPath:document.path.stringByDeletingLastPathComponent isDirectory:YES];
+	}
+	return [panel runModal] == NSModalResponseOK ? panel.URL : nil;
+}
+
+// Two folder paths name the same folder (through /tmp -> /private/tmp and other links).
+static BOOL NppSameFolder(NSString *a, NSString *b) {
+	char resolvedA[PATH_MAX];
+	char resolvedB[PATH_MAX];
+	if (a.length && b.length && realpath(a.fileSystemRepresentation, resolvedA) && realpath(b.fileSystemRepresentation, resolvedB)) {
+		return strcmp(resolvedA, resolvedB) == 0;
+	}
+	return [a.stringByStandardizingPath isEqualToString:b.stringByStandardizingPath];
+}
+
+- (void)exportPreviewHTML:(id)sender {
 	(void)sender;
-	_previewVisible = !_previewVisible;
-	if (!_previewVisible && _preview.superview) {
-		_preview.hidden = YES;
-		[_preview.superview setNeedsLayout:YES];
+	DocumentTab *document = [self currentDocument];
+	NppPreviewKind kind = document ? [self previewKindForDocument:document] : NppPreviewKindNone;
+	if (kind == NppPreviewKindNone) {
+		[self setStatusText:@"This document has no preview to export."];
+		return;
+	}
+	NSURL *url = [self askExportURLForDocument:document extension:@"html"];
+	if (!url) {
+		return;
+	}
+	// Saved next to the document, relative links and pictures keep working.
+	BOOL besideDocument = document.path.length && NppSameFolder(url.path.stringByDeletingLastPathComponent, document.path.stringByDeletingLastPathComponent);
+	NSString *page = [self exportPageForDocument:document kind:kind withBase:!besideDocument];
+	NSError *error = nil;
+	if (![page writeToURL:url atomically:YES encoding:NSUTF8StringEncoding error:&error]) {
+		[self alert:error.localizedDescription ?: @"The file could not be saved."];
+		return;
+	}
+	[self setStatusText:[NSString stringWithFormat:@"%@ %@", NppL(@"Exported:"), url.lastPathComponent]];
+}
+
+- (void)exportPreviewPDF:(id)sender {
+	(void)sender;
+	DocumentTab *document = [self currentDocument];
+	NppPreviewKind kind = document ? [self previewKindForDocument:document] : NppPreviewKindNone;
+	if (kind == NppPreviewKindNone) {
+		[self setStatusText:@"This document has no preview to export."];
+		return;
+	}
+	if (_exportView) {
+		return;
+	}
+	if (!NppPreviewLoadsRemoteContent() && !_remoteBlockRules) {
+		[self compileRemoteBlockRules:^(BOOL ok) {
+			if (ok) {
+				[self exportPreviewPDF:sender];
+			}
+		}];
+		return;
+	}
+	NSURL *url = [self askExportURLForDocument:document extension:@"pdf"];
+	if (!url) {
+		return;
+	}
+	NSURL *file = [NppPreviewTemporaryFolder() URLByAppendingPathComponent:@"simeiomatarion-export.html"];
+	if (![[self exportPageForDocument:document kind:kind withBase:YES] writeToURL:file atomically:YES encoding:NSUTF8StringEncoding error:nil]) {
+		[self setStatusText:@"The PDF could not be made."];
+		return;
+	}
+	WKWebViewConfiguration *configuration = [WKWebViewConfiguration new];
+	configuration.defaultWebpagePreferences.allowsContentJavaScript = NO;
+	if (!NppPreviewLoadsRemoteContent() && _remoteBlockRules) {
+		[configuration.userContentController addContentRuleList:_remoteBlockRules];
+	}
+	_exportView = [[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 780, 1000) configuration:configuration];
+	_exportDelegate = [NppPreviewNavigator new];
+	_exportDelegate.owner = self;
+	_exportDelegate.exportURL = url;
+	_exportDelegate.forExport = YES;
+	_exportView.navigationDelegate = _exportDelegate;
+	_exportTarget = url;
+	NSUInteger generation = ++_exportGeneration;
+	[self setStatusText:@"Making the PDF…"];
+	[_exportView loadFileURL:file allowingReadAccessToURL:NppPreviewReadAccessURL(file, [self previewBaseURLForDocument:document])];
+	// Never leave the export hanging: a later export would silently do nothing.
+	__weak AppDelegate *weakSelf = self;
+	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(30 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+		AppDelegate *strongSelf = weakSelf;
+		if (strongSelf && strongSelf->_exportView && strongSelf->_exportGeneration == generation) {
+			[strongSelf finishPDFExport:NO url:nil detail:@"The page took too long to load."];
+		}
+	});
+}
+
+- (void)exportViewDidFail:(NSError *)error {
+	// Out of WebKit's callback before an alert runs modally.
+	dispatch_async(dispatch_get_main_queue(), ^{
+		[self finishPDFExport:NO url:nil detail:error.localizedDescription];
+	});
+}
+
+- (void)finishPDFExport:(BOOL)success url:(NSURL *)url detail:(NSString *)detail {
+	_exportView.navigationDelegate = nil;
+	[_exportView stopLoading];
+	_exportView = nil;
+	_exportDelegate = nil;
+	_exportTarget = nil;
+	_exportGeneration++;
+	if (success) {
+		[self setStatusText:[NSString stringWithFormat:@"%@ %@", NppL(@"Exported:"), url.lastPathComponent]];
+		return;
+	}
+	[self setStatusText:@"The PDF could not be made."];
+	NSAlert *alert = [NSAlert new];
+	alert.messageText = NppL(@"The PDF could not be made.");
+	alert.informativeText = detail ?: @"";
+	[alert runModal];
+}
+
+// A load WebKit refused: start over with a new web view (and with it a new
+// content process), a few times at most.
+- (void)previewDidFail:(NSError *)error {
+	// Cancelled loads (a link opened outside, a newer load) are not failures.
+	BOOL refused = [error.domain isEqualToString:@"WebKitInternal"] || [error.localizedDescription rangeOfString:@"sandbox"].location != NSNotFound;
+	if (!refused) {
+		if (_previewReloadPending) {
+			_previewReloadPending = NO;
+			_previewShownDocument = nil;
+			[self reloadPreview];
+		}
+		return;
+	}
+	_previewShownDocument = nil;
+	_previewShownText = nil;
+	_previewNavigator.loading = NO;
+	if (_previewRestarts++ >= 3) {
+		return;
+	}
+	dispatch_async(dispatch_get_main_queue(), ^{
+		NSView *slot = self->_preview.superview;
+		BOOL hidden = self->_preview.hidden;
+		[self->_preview removeFromSuperview];
+		self->_preview.navigationDelegate = nil;
+		self->_preview = nil;
+		self->_previewNavigator = nil;
+		self->_previewReloadPending = NO;
+		if ([slot isKindOfClass:[NppPaneSlot class]]) {
+			[self attachPreviewToSlot:(NppPaneSlot *)slot];
+			self->_preview.hidden = hidden;
+			[(NppPaneSlot *)slot layoutContents];
+		}
+		[self reloadPreview];
+	});
+}
+
+- (void)previewProcessDidTerminate {
+	// The page went with the process: load it whole again (a few times at most,
+	// so a process that cannot start does not loop).
+	_previewShownDocument = nil;
+	_previewShownText = nil;
+	_previewNavigator.loading = NO;
+	if (_previewRestarts++ < 3) {
+		dispatch_async(dispatch_get_main_queue(), ^{
+			[self reloadPreview];
+		});
+	}
+}
+
+- (void)exportViewDidFinishLoading:(NSURL *)url {
+	NSPrintInfo *info = [NSPrintInfo.sharedPrintInfo copy];
+	info.jobDisposition = NSPrintSaveJob;
+	info.dictionary[NSPrintJobSavingURL] = url;
+	info.horizontalPagination = NSPrintingPaginationModeFit;
+	info.verticalPagination = NSPrintingPaginationModeAutomatic;
+	info.topMargin = info.bottomMargin = 36;
+	info.leftMargin = info.rightMargin = 36;
+	NSPrintOperation *operation = [_exportView printOperationWithPrintInfo:info];
+	operation.showsPrintPanel = NO;
+	operation.showsProgressPanel = NO;
+	operation.view.frame = _exportView.bounds;
+	[operation runOperationModalForWindow:_window delegate:self didRunSelector:@selector(exportOperation:didRun:contextInfo:) contextInfo:(__bridge_retained void *)url];
+}
+
+- (void)exportOperation:(NSPrintOperation *)operation didRun:(BOOL)success contextInfo:(void *)contextInfo {
+	(void)operation;
+	NSURL *url = (__bridge_transfer NSURL *)contextInfo;
+	// A save-to-file print job can finish on its own thread: touch the UI on the main one.
+	dispatch_async(dispatch_get_main_queue(), ^{
+		if (![url isEqual:self->_exportTarget]) {
+			return; // Already given up on (timeout or failure).
+		}
+		NSNumber *size = nil;
+		[url getResourceValue:&size forKey:NSURLFileSizeKey error:nil];
+		[self finishPDFExport:success && size.longLongValue > 0 url:url detail:nil];
+	});
+}
+
+- (void)previewMessage:(id)body {
+	if (![body isKindOfClass:[NSDictionary class]]) {
+		return;
+	}
+	NSString *type = body[@"type"];
+	if ([type isEqual:@"copy"] && [body[@"text"] isKindOfClass:[NSString class]]) {
+		NSString *text = body[@"text"];
+		[NSPasteboard.generalPasteboard clearContents];
+		[NSPasteboard.generalPasteboard setString:text forType:NSPasteboardTypeString];
+		[self setStatusText:[NSString stringWithFormat:@"%@ %@", NppL(@"Copied:"), text]];
+		return;
+	}
+	if ([type isEqual:@"line"] && [body[@"line"] isKindOfClass:[NSNumber class]]) {
+		DocumentTab *document = _previewShownDocument;
+		if (!document || document != [self currentDocument]) {
+			return;
+		}
+		if (_previewOnly) {
+			[self setViewMode:1];
+		}
+		ScintillaView *editor = document.editor;
+		long line = MAX(0L, [body[@"line"] longValue]);
+		[editor message:SCI_GOTOLINE wParam:(uptr_t)line lParam:0];
+		long visible = [editor message:SCI_VISIBLEFROMDOCLINE wParam:(uptr_t)line lParam:0];
+		[editor message:SCI_SETFIRSTVISIBLELINE wParam:(uptr_t)MAX(0L, visible - 3) lParam:0];
+		[_window makeFirstResponder:editor];
+	}
+}
+
+- (void)previewDidFinishLoading {
+	_previewRestarts = 0;
+	if (_previewReloadPending) {
+		_previewReloadPending = NO;
+		_previewShownDocument = nil;
+		[self reloadPreview];
+		return;
+	}
+	[self syncPreviewScroll];
+}
+
+// Scrolls the Markdown preview so the block at the editor's first visible line
+// is at the top, interpolating between the blocks' data-line markers.
+- (void)syncPreviewScroll {
+	DocumentTab *document = _previewShownDocument;
+	BOOL lineMarked = _previewShownKind == NppPreviewKindMarkdown || _previewShownKind == NppPreviewKindCSV || _previewShownKind == NppPreviewKindTSV;
+	if (!_previewVisible || _previewOnly || !lineMarked || !document || _previewNavigator.loading || document != [self currentDocument]) {
+		return;
+	}
+	long visible = [document.editor message:SCI_GETFIRSTVISIBLELINE];
+	long line = [document.editor message:SCI_DOCLINEFROMVISIBLE wParam:(uptr_t)visible lParam:0];
+	NSString *script = [NSString stringWithFormat:@"(function(l){var e=document.querySelectorAll('[data-line]'),a=null,b=null;"
+		"for(var i=0;i<e.length;i++){var n=+e[i].getAttribute('data-line');if(n<=l)a=e[i];else{b=e[i];break;}}"
+		"if(!a||l<=0){window.scrollTo(0,0);return;}"
+		"var top=function(x){return x.getBoundingClientRect().top+window.scrollY;};"
+		"var la=+a.getAttribute('data-line'),y=top(a);"
+		"if(b){var lb=+b.getAttribute('data-line');y+=(top(b)-y)*(l-la)/Math.max(1,lb-la);}"
+		"window.scrollTo(0,Math.max(0,y-16));})(%ld)", line];
+	[_preview evaluateJavaScript:script completionHandler:nil];
+}
+
+- (void)resizePreviewSplit:(NSMenuItem *)sender {
+	if (!_previewVisible || _previewOnly || ![_preview.superview isKindOfClass:[NppPaneSlot class]]) {
+		return;
+	}
+	NppPaneSlot *slot = (NppPaneSlot *)_preview.superview;
+	CGFloat ratio = sender.tag == 0 ? slot.previewRatio - 0.2 : sender.tag == 2 ? slot.previewRatio + 0.2 : 0.5;
+	slot.previewRatio = NppClampPreviewRatio(ratio);
+	[[NSUserDefaults standardUserDefaults] setDouble:slot.previewRatio forKey:kNppPreviewRatioKey];
+	[slot layoutContents];
+}
+
+- (void)setPreviewVisible:(BOOL)visible only:(BOOL)only {
+	BOOL wasOnly = _previewVisible && _previewOnly;
+	_previewVisible = visible;
+	_previewOnly = visible && only;
+	if (_preview.superview) {
+		_preview.hidden = !visible;
 		if ([_preview.superview isKindOfClass:[NppPaneSlot class]]) {
-			[(NppPaneSlot *)_preview.superview layoutContents];
+			NppPaneSlot *slot = (NppPaneSlot *)_preview.superview;
+			slot.previewFullWidth = _previewOnly;
+			[slot layoutContents];
 		}
 	}
 	[self buildMenus];
 	[self reloadPreview];
+	DocumentTab *document = [self currentDocument];
+	if (_previewOnly) {
+		[_window makeFirstResponder:_preview];
+	} else if (wasOnly && document.editor) {
+		[_window makeFirstResponder:document.editor];
+		[self syncPreviewScroll];
+	}
+}
+
+#pragma mark View mode (editor / editor and preview / preview)
+
+static NSString *const kNppViewModeNames[] = {@"editor", @"split", @"preview"};
+
+- (NppPreviewKind)previewKindForDocument:(DocumentTab *)document {
+	if (!document) {
+		return NppPreviewKindNone;
+	}
+	NppOfficeKind office = NppOfficeKindForPath(document.path);
+	if ((office != NppOfficeKindNone && office != NppOfficeKindCSV) || document.largeFile) {
+		return NppPreviewKindNone;
+	}
+	return NppPreviewKindFor(document.language, document.lexerName, document.path);
+}
+
+- (NppPreviewKind)currentPreviewKind {
+	return [self previewKindForDocument:[self currentDocument]];
+}
+
+// Each format remembers its own mode. Markdown, CSV tables and pictures open
+// with something to look at; HTML and JSON open in the editor.
+- (NSInteger)viewModeForKind:(NppPreviewKind)kind {
+	if (kind == NppPreviewKindNone) {
+		return 0;
+	}
+	NSString *stored = _settings.viewModes[NppPreviewKindName(kind)];
+	for (NSInteger mode = 0; mode < 3; mode++) {
+		if ([stored isEqualToString:kNppViewModeNames[mode]]) {
+			return mode;
+		}
+	}
+	switch (kind) {
+	case NppPreviewKindMarkdown:
+	case NppPreviewKindSVG:
+	case NppPreviewKindTSV:
+		return 1;
+	case NppPreviewKindCSV:
+		return 2;
+	default:
+		return 0;
+	}
+}
+
+- (NSInteger)viewModeForCurrentDocument {
+	return [self viewModeForKind:[self currentPreviewKind]];
+}
+
+- (void)setViewMode:(NSInteger)mode {
+	NppPreviewKind kind = [self currentPreviewKind];
+	if (kind == NppPreviewKindNone) {
+		return;
+	}
+	mode = MAX(0, MIN(2, mode));
+	NSMutableDictionary<NSString *, NSString *> *modes = [_settings.viewModes mutableCopy] ?: [NSMutableDictionary dictionary];
+	modes[NppPreviewKindName(kind)] = kNppViewModeNames[mode];
+	_settings.viewModes = modes;
+	NSError *error = nil;
+	[_settings saveToURL:[SupportDirectory() URLByAppendingPathComponent:@"settings.json"] error:&error];
+	if (kind == NppPreviewKindCSV) {
+		[_csvTooLarge removeObject:[self currentDocument]];
+	}
+	[self applyViewMode];
+	[self buildMenus];
+}
+
+- (void)applyViewMode {
+	DocumentTab *document = [self currentDocument];
+	NppPreviewKind kind = [self previewKindForDocument:document];
+	NSInteger mode = [self viewModeForKind:kind];
+	BOOL visible = mode != 0;
+	BOOL only = mode == 2;
+	if (kind == NppPreviewKindCSV) {
+		// A CSV's own view is the editable table; the web preview is the
+		// read-only table beside the text.
+		NppOfficeRef *office = [self officeRefForDocument:document];
+		BOOL wantTable = mode == 2 && ![_csvTooLarge containsObject:document];
+		if (office && office.showTable != wantTable) {
+			[self setCsvTable:wantTable forDocument:document];
+		}
+		BOOL table = office.showTable;
+		visible = mode == 1 || (mode == 2 && !table);
+		only = NO;
+	}
+	if (visible != _previewVisible || (visible && only != _previewOnly)) {
+		[self setPreviewVisible:visible only:only];
+	}
+	_viewModeControl.selectedSegment = mode;
+	BOOL supported = kind != NppPreviewKindNone;
+	if (_viewModeControl.hidden == supported) {
+		_viewModeControl.hidden = !supported;
+		[_workspace layoutPanes];
+	}
+}
+
+- (NSSegmentedControl *)buildViewModeControl {
+	NSArray<NSString *> *symbols = @[@"doc.plaintext", @"rectangle.split.2x1", @"eye"];
+	NSArray<NSString *> *titles = @[@"Editor Only", @"Editor and Preview", @"Preview Only"];
+	NSMutableArray<NSImage *> *images = [NSMutableArray array];
+	for (NSUInteger index = 0; index < symbols.count; index++) {
+		NSImage *image = [NSImage imageWithSystemSymbolName:symbols[index] accessibilityDescription:NppL(titles[index])] ?: [NSImage new];
+		[images addObject:image];
+	}
+	NSSegmentedControl *control = [NSSegmentedControl segmentedControlWithImages:images trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(viewModeControlChanged:)];
+	control.controlSize = NSControlSizeSmall;
+	control.segmentStyle = NSSegmentStyleRounded;
+	for (NSUInteger index = 0; index < titles.count; index++) {
+		[control setToolTip:NppL(titles[index]) forSegment:(NSInteger)index];
+		[control setWidth:30 forSegment:(NSInteger)index];
+	}
+	control.hidden = YES;
+	return control;
+}
+
+- (void)viewModeControlChanged:(NSSegmentedControl *)sender {
+	[self setViewMode:sender.selectedSegment];
+}
+
+- (void)chooseViewMode:(NSMenuItem *)sender {
+	NSInteger mode = sender.tag;
+	// The Preview shortcut toggles: pressing it again returns to the editor.
+	if (mode == 1 && [self viewModeForCurrentDocument] == 1) {
+		mode = 0;
+	}
+	[self setViewMode:mode];
+}
+
+- (void)togglePreview:(id)sender {
+	(void)sender;
+	[self setViewMode:[self viewModeForCurrentDocument] == 0 ? 1 : 0];
 }
 
 - (void)refreshLivePanels {
@@ -8642,6 +11567,7 @@ static NSArray<NSDictionary *> *NppCollectFolderMatches(NSString *root, NSString
 			[self refreshMinimapForDocument:shown inPane:pane];
 		}
 	}
+	[self applyViewMode];
 	if (_previewVisible) {
 		[self reloadPreview];
 	}
@@ -8651,14 +11577,14 @@ static NSArray<NSDictionary *> *NppCollectFolderMatches(NSString *root, NSString
 	(void)sender;
 	if (!_clipboardWindow) {
 		_clipboardWindow = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 420, 320) styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskResizable backing:NSBackingStoreBuffered defer:NO];
-		_clipboardWindow.title = @"Clipboard History";
+		_clipboardWindow.title = NppL(@"Clipboard History");
 		_clipboardWindow.releasedWhenClosed = NO;
 		NSScrollView *scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(0, 0, 420, 320)];
 		scroll.hasVerticalScroller = YES;
 		scroll.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
 		_clipboardTable = [[NSTableView alloc] initWithFrame:NSZeroRect];
 		NSTableColumn *column = [[NSTableColumn alloc] initWithIdentifier:@"text"];
-		column.title = @"Copied text";
+		column.title = NppL(@"Copied text");
 		column.width = 380;
 		[_clipboardTable addTableColumn:column];
 		_clipboardTable.dataSource = self;
@@ -8689,7 +11615,7 @@ static NSArray<NSDictionary *> *NppCollectFolderMatches(NSString *root, NSString
 	(void)sender;
 	if (!_snippetWindow) {
 		_snippetWindow = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 520, 360) styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskResizable backing:NSBackingStoreBuffered defer:NO];
-		_snippetWindow.title = @"Snippets";
+		_snippetWindow.title = NppL(@"Snippets");
 		_snippetWindow.releasedWhenClosed = NO;
 		NSScrollView *scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(12, 52, 496, 280)];
 		scroll.hasVerticalScroller = YES;
@@ -8755,7 +11681,7 @@ static NSArray<NSDictionary *> *NppCollectFolderMatches(NSString *root, NSString
 	(void)sender;
 	if (!_languageWindow) {
 		_languageWindow = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 640, 360) styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskResizable backing:NSBackingStoreBuffered defer:NO];
-		_languageWindow.title = @"User Languages";
+		_languageWindow.title = NppL(@"User Languages");
 		_languageWindow.releasedWhenClosed = NO;
 		NSScrollView *scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(12, 52, 616, 280)];
 		scroll.hasVerticalScroller = YES;

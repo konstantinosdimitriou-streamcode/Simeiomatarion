@@ -11,14 +11,12 @@ Complete corresponding source code:
 https://github.com/konstantinosdimitriou-streamcode/Simeiomatarion
 
 The third-party source tree (upstream/) is fetched by scripts/fetch-upstream.sh
-from https://github.com/notepad-plus-plus/notepad-plus-plus.git at tag v8.9.8.1,
-commit dd40fe45598791e9aa38f3aeb200e10fb3d6338a.
+at tag v8.9.8.1, commit dd40fe45598791e9aa38f3aeb200e10fb3d6338a.
 
 -------------------------------------------------------------------------------
 Third-party copyright notices
 -------------------------------------------------------------------------------
 
-Notepad++
 Copyright (C) 2021 Don HO <don.h@free.fr> and contributors.
 Licensed under the GNU General Public License, version 3 or later (GPL-3.0-or-later).
 
